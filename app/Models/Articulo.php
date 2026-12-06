@@ -30,6 +30,7 @@ class Articulo extends Model
         'unidad_medida',
         'precio_por_unidad_medida',
         'stock_decimal',
+        'controla_stock',
         'precios_por_cantidad'
     ];
 
@@ -39,6 +40,7 @@ class Articulo extends Model
         'tiene_variantes' => 'boolean',
         'destacado' => 'boolean',
         'mostrar_feed' => 'boolean',
+        'controla_stock' => 'boolean',
         'precio_por_unidad_medida' => 'decimal:2',
         'precio_costo' => 'decimal:2',
         'stock_decimal' => 'decimal:3',

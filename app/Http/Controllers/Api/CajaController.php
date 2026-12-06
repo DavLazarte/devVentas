@@ -137,12 +137,22 @@ class CajaController extends Controller
             if ($clienteNombre) {
                 $desc .= ' - ' . $clienteNombre;
             }
-            if ($v->forma_de_pago === 'cuenta_corriente') {
-                $desc .= ' (A cuenta)';
-            }
+            $tieneDesglose = ((float) ($v->monto_efectivo ?? 0) > 0) || ((float) ($v->monto_transferencia ?? 0) > 0);
+            $montoEf = in_array($v->forma_de_pago, ['mixto', 'cuenta_corriente'])
+                ? ($tieneDesglose ? (float) ($v->monto_efectivo ?? 0) : ($v->forma_de_pago === 'cuenta_corriente' ? (float) ($v->pago ?? 0) : 0))
+                : ($v->forma_de_pago === 'efectivo' ? (float) $v->pago : 0);
+            $montoTr = in_array($v->forma_de_pago, ['mixto', 'cuenta_corriente'])
+                ? (float) ($v->monto_transferencia ?? 0)
+                : ($v->forma_de_pago === 'transferencia' ? (float) $v->pago : 0);
 
-            $montoEf = (float) ($v->monto_efectivo ?? ($v->forma_de_pago === 'efectivo' ? $v->pago : 0));
-            $montoTr = (float) ($v->monto_transferencia ?? ($v->forma_de_pago === 'transferencia' ? $v->pago : 0));
+            if ($v->forma_de_pago === 'cuenta_corriente') {
+                if ((float) $v->pago > 0) {
+                    $via = ($montoTr > 0 && $montoEf <= 0) ? 'Transf.' : (($montoTr > 0 && $montoEf > 0) ? 'Mixto' : 'Efectivo');
+                    $desc .= " (A cuenta · seña {$via})";
+                } else {
+                    $desc .= ' (A cuenta)';
+                }
+            }
 
             return [
                 'id'                 => 'VENTA-' . $v->id,
@@ -279,6 +289,10 @@ class CajaController extends Controller
             if ($v->forma_de_pago === 'mixto') {
                 return (float) ($v->monto_efectivo ?? 0);
             }
+            if ($v->forma_de_pago === 'cuenta_corriente') {
+                $tieneDesglose = ((float) ($v->monto_efectivo ?? 0) > 0) || ((float) ($v->monto_transferencia ?? 0) > 0);
+                return $tieneDesglose ? (float) ($v->monto_efectivo ?? 0) : (float) ($v->pago ?? 0);
+            }
             return $v->forma_de_pago === 'efectivo' ? (float) $v->pago : 0;
         });
         $efectivoIngresos = (float) $ingresosCobrados->filter(function($i) use ($resolverMetodoPago) {
@@ -286,7 +300,7 @@ class CajaController extends Controller
         })->sum('monto');
         
         $transferenciaVentas = (float) $ventas->sum(function($v) {
-            if ($v->forma_de_pago === 'mixto') {
+            if (in_array($v->forma_de_pago, ['mixto', 'cuenta_corriente'])) {
                 return (float) ($v->monto_transferencia ?? 0);
             }
             return $v->forma_de_pago === 'transferencia' ? (float) $v->pago : 0;
@@ -687,13 +701,19 @@ class CajaController extends Controller
         $ingresos = $ingresosQuery->get();
         $salidas  = $salidasQuery->get();
 
-        $efectivoVentas = (float) $ventas->sum(fn($v) =>
-            $v->forma_de_pago === 'mixto' ? (float)($v->monto_efectivo ?? 0) :
-            ($v->forma_de_pago === 'efectivo' ? (float)$v->pago : 0)
-        );
+        $efectivoVentas = (float) $ventas->sum(function ($v) {
+            if ($v->forma_de_pago === 'mixto') {
+                return (float) ($v->monto_efectivo ?? 0);
+            }
+            if ($v->forma_de_pago === 'cuenta_corriente') {
+                $tieneDesglose = ((float) ($v->monto_efectivo ?? 0) > 0) || ((float) ($v->monto_transferencia ?? 0) > 0);
+                return $tieneDesglose ? (float) ($v->monto_efectivo ?? 0) : (float) ($v->pago ?? 0);
+            }
+            return $v->forma_de_pago === 'efectivo' ? (float) $v->pago : 0;
+        });
         $efectivoIngresos     = (float) $ingresos->where('tipo_pago', 'efectivo')->sum('monto');
         $transferenciaVentas  = (float) $ventas->sum(fn($v) =>
-            $v->forma_de_pago === 'mixto' ? (float)($v->monto_transferencia ?? 0) :
+            in_array($v->forma_de_pago, ['mixto', 'cuenta_corriente']) ? (float)($v->monto_transferencia ?? 0) :
             ($v->forma_de_pago === 'transferencia' ? (float)$v->pago : 0)
         );
         $transferenciaIngresos = (float) $ingresos->where('tipo_pago', 'transferencia')->sum('monto');
@@ -856,12 +876,18 @@ class CajaController extends Controller
             })
             ->get();
 
-        $ventasEfectivo = (float) $ventas->sum(fn($v) =>
-            $v->forma_de_pago === 'mixto' ? (float)($v->monto_efectivo ?? 0) :
-            ($v->forma_de_pago === 'efectivo' ? (float)$v->pago : 0)
-        );
+        $ventasEfectivo = (float) $ventas->sum(function ($v) {
+            if ($v->forma_de_pago === 'mixto') {
+                return (float) ($v->monto_efectivo ?? 0);
+            }
+            if ($v->forma_de_pago === 'cuenta_corriente') {
+                $tieneDesglose = ((float) ($v->monto_efectivo ?? 0) > 0) || ((float) ($v->monto_transferencia ?? 0) > 0);
+                return $tieneDesglose ? (float) ($v->monto_efectivo ?? 0) : (float) ($v->pago ?? 0);
+            }
+            return $v->forma_de_pago === 'efectivo' ? (float) $v->pago : 0;
+        });
         $ventasTransferencia = (float) $ventas->sum(fn($v) =>
-            $v->forma_de_pago === 'mixto' ? (float)($v->monto_transferencia ?? 0) :
+            in_array($v->forma_de_pago, ['mixto', 'cuenta_corriente']) ? (float)($v->monto_transferencia ?? 0) :
             ($v->forma_de_pago === 'transferencia' ? (float)$v->pago : 0)
         );
         $ventasCuenta  = (float) $ventas->where('forma_de_pago', 'cuenta_corriente')->sum('saldo');

@@ -110,10 +110,19 @@ class Local extends Model
 
         $hoyKey = $diasMap[$now->dayOfWeek];
         $ayerKey = $diasMap[$now->copy()->subDay()->dayOfWeek];
+        $hoyFecha = $now->toDateString();
+        $ayerFecha = $now->copy()->subDay()->toDateString();
         $nowTime = $now->format('H:i');
 
-        // 1. Revisar si quedó abierto por turno nocturno del día anterior (ej: 20:00 a 02:00)
-        $turnosAyer = self::extractTurnosForDay($parsed[$ayerKey] ?? null);
+        $excepciones = (isset($parsed['excepciones']) && is_array($parsed['excepciones']))
+            ? $parsed['excepciones']
+            : [];
+
+        // 1. Revisar si quedó abierto por turno nocturno del día anterior (priorizando excepción si existe)
+        $configAyer = array_key_exists($ayerFecha, $excepciones)
+            ? $excepciones[$ayerFecha]
+            : ($parsed[$ayerKey] ?? null);
+        $turnosAyer = self::extractTurnosForDay($configAyer);
         foreach ($turnosAyer as [$ap, $ci]) {
             if ($ci < $ap && $nowTime < $ci) {
                 return $this->cachedScheduleEval = [
@@ -123,9 +132,21 @@ class Local extends Model
             }
         }
 
-        // 2. Revisar turnos del día de hoy
-        $turnosHoy = self::extractTurnosForDay($parsed[$hoyKey] ?? null);
+        // 2. Revisar turnos del día de hoy (priorizando fecha especial si existe)
+        $esExcepcionHoy = array_key_exists($hoyFecha, $excepciones);
+        $configHoy = $esExcepcionHoy ? $excepciones[$hoyFecha] : ($parsed[$hoyKey] ?? null);
+        $motivoHoy = ($esExcepcionHoy && is_array($configHoy) && !empty($configHoy['motivo']))
+            ? trim((string) $configHoy['motivo'])
+            : null;
+        $turnosHoy = self::extractTurnosForDay($configHoy);
         $proximaApertura = null;
+
+        if ($esExcepcionHoy && empty($turnosHoy)) {
+            return $this->cachedScheduleEval = [
+                'abierto' => false,
+                'estado'  => $motivoHoy ? 'Cerrado hoy · ' . $motivoHoy : 'Cerrado hoy (horario especial)',
+            ];
+        }
 
         foreach ($turnosHoy as [$ap, $ci]) {
             if ($ci > $ap) {
@@ -481,6 +502,109 @@ class Local extends Model
 
     public function anuncios() {
         return $this->hasMany(Anuncio::class, 'local_id');
+    }
+
+    public function articulos() {
+        return $this->hasMany(Articulo::class, 'id_local');
+    }
+
+    public function servicios() {
+        return $this->hasMany(Servicio::class, 'id_local');
+    }
+
+    /**
+     * Scope de búsqueda unificada para Tienda (/tienda/buscar) y Agente IA (/agente/buscar-locales).
+     * Busca por nombre, descripción, dirección, tipo, categorías, subcategorías, servicios y productos activos,
+     * tolerando tildes, plurales simples y sinónimos comunes de rubro/profesión.
+     */
+    public function scopeBuscarTexto($query, string $raw)
+    {
+        $clean = trim(preg_replace('/\s+/u', ' ', mb_strtolower($raw, 'UTF-8')));
+        if ($clean === '') {
+            return $query;
+        }
+
+        $sinTildes = strtr($clean, [
+            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n',
+        ]);
+
+        $terms = array_unique(array_filter([$clean, $sinTildes]));
+
+        // Singular simple para búsquedas en plural (ej: panaderias -> panaderia, remises -> remis)
+        if (mb_strlen($sinTildes, 'UTF-8') >= 5) {
+            if (str_ends_with($sinTildes, 'es') && in_array(substr($sinTildes, -3, 1), ['s', 'r', 'l', 'n', 'd'], true)) {
+                $terms[] = substr($sinTildes, 0, -2);
+            } elseif (str_ends_with($sinTildes, 's')) {
+                $terms[] = substr($sinTildes, 0, -1);
+            }
+        }
+
+        // Sinónimos prácticos de rubros/profesiones locales
+        $sinonimos = [
+            'barberia'   => ['peluquer', 'barber', 'corte'],
+            'barbero'    => ['barber', 'peluquer'],
+            'peluqueria' => ['peluquer', 'barber'],
+            'peluquero'  => ['peluquer', 'barber'],
+            'panaderia'  => ['panader', 'confiter', 'factur'],
+            'pan'        => ['panader'],
+            'remis'      => ['remis', 'taxi'],
+            'remiseria'  => ['remis', 'taxi'],
+            'taxi'       => ['remis', 'taxi'],
+            'cafe'       => ['cafeter', 'cafe', 'merienda'],
+            'cafeteria'  => ['cafeter', 'cafe', 'pastel'],
+            'comida'     => ['restaur', 'rotiser', 'pizzer', 'hamburgues', 'gastronom', 'bar'],
+            'farmacia'   => ['farmac'],
+            'gimnasio'   => ['gym', 'gimnas', 'fitness', 'crossfit', 'box'],
+            'gym'        => ['gym', 'gimnas', 'fitness', 'box'],
+            'ferreteria' => ['ferreter', 'corralon'],
+            'carniceria' => ['carnicer', 'poller'],
+            'verduleria' => ['verduler', 'fruter'],
+            'veterinaria'=> ['veterinar', 'pet', 'mascota'],
+            'odontologo' => ['odontolog', 'dentista'],
+            'dentista'   => ['odontolog', 'dentista'],
+        ];
+
+        foreach ($terms as $t) {
+            if (isset($sinonimos[$t])) {
+                foreach ($sinonimos[$t] as $syn) {
+                    $terms[] = $syn;
+                }
+            }
+        }
+
+        $terms = array_values(array_unique(array_filter($terms, fn($v) => mb_strlen($v, 'UTF-8') >= 2)));
+
+        return $query->where(function ($outer) use ($terms) {
+            foreach ($terms as $term) {
+                $like = "%{$term}%";
+                $outer->orWhere('locales.nombre', 'like', $like)
+                    ->orWhere('locales.descripcion', 'like', $like)
+                    ->orWhere('locales.direccion', 'like', $like)
+                    ->orWhere('locales.tipo', 'like', $like)
+                    ->orWhereHas('categories', function ($q) use ($like) {
+                        $q->where('name', 'like', $like)
+                          ->orWhere('slug', 'like', $like);
+                    })
+                    ->orWhereHas('subcategories', function ($q) use ($like) {
+                        $q->where('name', 'like', $like)
+                          ->orWhere('slug', 'like', $like);
+                    })
+                    ->orWhereHas('servicios', function ($q) use ($like) {
+                        $q->where('estado', true)
+                          ->where(function ($qs) use ($like) {
+                              $qs->where('nombre', 'like', $like)
+                                 ->orWhere('descripcion', 'like', $like);
+                          });
+                    })
+                    ->orWhereHas('articulos', function ($q) use ($like) {
+                        $q->where('estado', 'activo')
+                          ->where(function ($qa) use ($like) {
+                              $qa->where('nombre', 'like', $like)
+                                 ->orWhere('descripcion', 'like', $like);
+                          });
+                    });
+            }
+        });
     }
 
     /**

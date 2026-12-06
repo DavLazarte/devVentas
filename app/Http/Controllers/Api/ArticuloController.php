@@ -175,7 +175,7 @@ class ArticuloController extends Controller
                 $imagenPath = $request->file('imagen')->store('articulos', 'public');
             }
 
-            $articulo = Articulo::create([
+            $articuloData = [
                 'id_local'        => $localId,
                 'nombre'          => $request->nombre,
                 'descripcion'     => $request->descripcion,
@@ -193,7 +193,11 @@ class ArticuloController extends Controller
                 'stock'           => ($request->tipo_venta === 'unidad') ? ($request->stock ?? 0) : 0,
                 'stock_decimal'   => ($request->tipo_venta !== 'unidad') ? ($request->stock ?? 0) : 0,
                 'imagen'          => $imagenPath,
-            ]);
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'controla_stock')) {
+                $articuloData['controla_stock'] = $request->has('controla_stock') ? $request->boolean('controla_stock') : true;
+            }
+            $articulo = Articulo::create($articuloData);
 
             // Guardar múltiples imágenes del artículo base (hasta 3: imagen_0, imagen_1, imagen_2)
             for ($i = 0; $i <= 2; $i++) {
@@ -375,7 +379,7 @@ class ArticuloController extends Controller
                 }
             }
 
-            $articulo->update([
+            $updateData = [
                 'nombre'          => $request->nombre,
                 'descripcion'     => $request->descripcion,
                 'idcategoria'     => $idCategoria,
@@ -392,7 +396,13 @@ class ArticuloController extends Controller
                 'estado'          => $request->estado ?? $articulo->estado,
                 'mostrar_feed'    => $request->has('mostrar_feed') ? $request->boolean('mostrar_feed') : $articulo->mostrar_feed,
                 'imagen'          => $articulo->imagen,
-            ]);
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'controla_stock')) {
+                $updateData['controla_stock'] = $request->has('controla_stock')
+                    ? $request->boolean('controla_stock')
+                    : ($articulo->controla_stock ?? true);
+            }
+            $articulo->update($updateData);
 
             // 1. Obtener todas las variantes existentes de este artículo (incluso las eliminadas)
             $variantesExistentes = ArticuloVariante::withTrashed()
@@ -748,6 +758,7 @@ class ArticuloController extends Controller
             'max_price'       => $maxPrice ?? $price,
             'tipo_venta'      => $art->tipo_venta ?? 'unidad',
             'unidad_medida'   => $art->unidad_medida ?? 'u',
+            'controla_stock'  => $art->controla_stock === null ? true : (bool) $art->controla_stock,
             'precio_costo'    => $art->precio_costo !== null ? (float) $art->precio_costo : null,
             'variantes'       => $variantesFormateadas,
         ];

@@ -160,6 +160,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/atributos', [\App\Http\Controllers\Api\AtributoController::class, 'store']);
     Route::post('/atributos/{id}/valores', [\App\Http\Controllers\Api\AtributoController::class, 'storeValor']);
 
+    // Resumen operativo del Dashboard POS (accesible para comercios, servicios y mixtos)
+    Route::get('/dashboard/resumen', [VentaController::class, 'dashboardResumen']);
+
     // Ventas (requiere POS)
     Route::middleware('plan.feature:pos')->group(function () {
         Route::get('/ventas/dashboard', [VentaController::class, 'dashboard']);
@@ -170,6 +173,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Pedidos — accesible para todos los planes (recibir pedidos es free)
     Route::get('/pedidos/counts', [PedidoController::class, 'counts']);
+    Route::get('/pedidos/hoja-ruta', [PedidoController::class, 'hojaRuta']);
     Route::get('/pedidos', [PedidoController::class, 'index']);
     Route::post('/pedidos', [PedidoController::class, 'store']);
     Route::patch('/pedidos/{id}', [PedidoController::class, 'update']);

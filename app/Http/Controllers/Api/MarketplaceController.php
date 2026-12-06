@@ -190,13 +190,8 @@ class MarketplaceController extends Controller
             ->where('estado', 'activo')
             ->where('mostrar_feed', true);
 
-        if ($request->has('search')) {
-            $search = $request->search;
-            $query->where(function($q) use ($search) {
-                $q->where('nombre', 'like', "%{$search}%")
-                  ->orWhere('descripcion', 'like', "%{$search}%")
-                  ->orWhere('direccion', 'like', "%{$search}%");
-            });
+        if ($request->filled('search')) {
+            $query->buscarTexto((string) $request->search);
         }
         
         if ($request->has('categoria')) {

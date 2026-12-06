@@ -12,6 +12,7 @@ class Pedido extends Model
     protected $fillable = [
         'id_local',
         'id_user',
+        'idcliente',
         'nombre_cliente',
         'email',
         'telefono',
@@ -23,6 +24,8 @@ class Pedido extends Model
         'envio',
         'descuento',
         'total',
+        'sena_monto',
+        'sena_metodo',
         'estado',
         'metodo_pago',
         'crear_cuenta',
@@ -48,12 +51,18 @@ class Pedido extends Model
         'subtotal' => 'decimal:2',
         'envio' => 'decimal:2',
         'descuento' => 'decimal:2',
-        'total' => 'decimal:2'
+        'total' => 'decimal:2',
+        'sena_monto' => 'decimal:2',
     ];
 
     public function local()
     {
         return $this->belongsTo(Local::class, 'id_local');
+    }
+
+    public function cliente()
+    {
+        return $this->belongsTo(Persona::class, 'idcliente', 'idpersona');
     }
 
     public function user()

@@ -4,10 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Servicio;
+use App\Models\ServicioArticulo;
 use App\Models\Persona;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ServicioController extends Controller
 {
@@ -78,7 +80,11 @@ class ServicioController extends Controller
         // Default to 'plan' if not specified, or allow filtering (todos/all for all)
         $tipoServicio = $request->query('tipo_servicio', 'plan');
 
-        $query = Servicio::with('empleados')->where('id_local', $localId);
+        $with = ['empleados'];
+        if (Schema::hasTable('servicio_articulos')) {
+            $with[] = 'articulosIncluidos.articulo:idarticulo,nombre,stock,stock_decimal,tipo_venta,controla_stock,precio_costo';
+        }
+        $query = Servicio::with($with)->where('id_local', $localId);
 
         if ($tipoServicio !== 'todos' && $tipoServicio !== 'all') {
             $query->where('tipo_servicio', $tipoServicio);
@@ -163,7 +169,23 @@ class ServicioController extends Controller
             }
         }
 
-        $servicio->load('empleados');
+        if (Schema::hasTable('servicio_articulos') && $request->filled('producto_incluido_id')) {
+            $artId = (int) $request->input('producto_incluido_id');
+            $cant = max(0.001, (float) ($request->input('producto_incluido_cantidad') ?: 1));
+            if ($artId > 0) {
+                ServicioArticulo::create([
+                    'idservicio' => $servicio->idservicio,
+                    'idarticulo' => $artId,
+                    'cantidad'   => $cant,
+                ]);
+            }
+        }
+
+        $loadRels = ['empleados'];
+        if (Schema::hasTable('servicio_articulos')) {
+            $loadRels[] = 'articulosIncluidos.articulo:idarticulo,nombre,stock,stock_decimal,tipo_venta,controla_stock,precio_costo';
+        }
+        $servicio->load($loadRels);
 
         return response()->json([
             'message' => 'Servicio creado exitosamente',
@@ -229,7 +251,24 @@ class ServicioController extends Controller
             }
         }
 
-        $servicio->load('empleados');
+        if (Schema::hasTable('servicio_articulos') && $request->has('producto_incluido_id')) {
+            ServicioArticulo::where('idservicio', $servicio->idservicio)->delete();
+            $artId = (int) $request->input('producto_incluido_id');
+            $cant = max(0.001, (float) ($request->input('producto_incluido_cantidad') ?: 1));
+            if ($artId > 0) {
+                ServicioArticulo::create([
+                    'idservicio' => $servicio->idservicio,
+                    'idarticulo' => $artId,
+                    'cantidad'   => $cant,
+                ]);
+            }
+        }
+
+        $loadRels = ['empleados'];
+        if (Schema::hasTable('servicio_articulos')) {
+            $loadRels[] = 'articulosIncluidos.articulo:idarticulo,nombre,stock,stock_decimal,tipo_venta,controla_stock,precio_costo';
+        }
+        $servicio->load($loadRels);
 
         return response()->json([
             'message' => 'Servicio actualizado exitosamente',

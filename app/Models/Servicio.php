@@ -86,6 +86,12 @@ class Servicio extends Model
         return $this->belongsToMany(Persona::class, 'servicio_empleado', 'servicio_id', 'empleado_id', 'idservicio', 'idpersona');
     }
 
+    // Artículos / productos incluidos en el servicio (ej: bebida VIP)
+    public function articulosIncluidos()
+    {
+        return $this->hasMany(ServicioArticulo::class, 'idservicio', 'idservicio');
+    }
+
     // Recursos físicos asociados a este servicio (canchas, sillones, boxes, etc.)
     public function recursos()
     {

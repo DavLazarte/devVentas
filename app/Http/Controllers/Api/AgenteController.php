@@ -63,13 +63,9 @@ class AgenteController extends Controller
         $query = Local::where('estado', 'activo')
             ->where('mostrar_feed', true);
 
-        // Filtro por texto libre
-        if ($request->has('q') && !empty($request->q)) {
-            $search = $request->q;
-            $query->where(function ($q) use ($search) {
-                $q->where('nombre', 'like', "%{$search}%")
-                  ->orWhere('descripcion', 'like', "%{$search}%");
-            });
+        // Filtro por texto libre (nombre, descripción, categorías, subcategorías, profesión, servicios y productos)
+        if ($request->filled('q')) {
+            $query->buscarTexto((string) $request->q);
         }
 
         // Filtro por tipo de local
@@ -89,7 +85,7 @@ class AgenteController extends Controller
             });
         }
 
-        $locales = $query->with('categories:name,slug')
+        $locales = $query->with(['categories:id,name,slug', 'subcategories:id,name,slug'])
             ->select('id', 'nombre', 'direccion', 'telefono', 'tipo', 'descripcion', 'slug')
             ->orderBy('destacado', 'desc')
             ->take(10)
@@ -102,7 +98,8 @@ class AgenteController extends Controller
                     'tipo' => $l->tipo,
                     'descripcion' => $l->descripcion ?? '',
                     'categorias' => $l->categories->pluck('name')->toArray(),
-                    'link' => '/tienda/' . $l->slug,
+                    'subcategorias' => $l->subcategories->pluck('name')->toArray(),
+                    'link' => '/tienda/local/' . $l->slug,
                 ];
             });
 

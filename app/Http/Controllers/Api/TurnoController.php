@@ -115,8 +115,11 @@ class TurnoController extends Controller
 
         // Si es turno fijo tradicional, devolver array de slots libres
         $slots = [];
-        $duracion = ($servicio->duracion ?? 30) + ($servicio->buffer_tiempo ?? 0);
-        if ($duracion <= 0) $duracion = 30; // Fallback mÃ­nimo
+        $duracionServicio = (int) ($servicio->duracion ?? 30);
+        if ($duracionServicio <= 0) $duracionServicio = 30;
+        $duracion = $duracionServicio + (int) ($servicio->buffer_tiempo ?? 0);
+        if ($duracion <= 0) $duracion = 30; // Fallback mínimo
+        $toleranciaCierreMin = 15; // Permite último turno antes del cierre aunque se extienda hasta +15 min sin exigir buffer final
 
         if ($servicio->local && !$cerrado) {
             $diaSemanaIngles = Carbon::parse($fecha, 'America/Argentina/Buenos_Aires')->englishDayOfWeek; // Ej: Monday
@@ -130,27 +133,49 @@ class TurnoController extends Controller
             $siempreAbierto = $servicio->local->siempre_abierto ?? false;
 
             $turnosDelDia = [];
+            $configDia = null;
             if ($siempreAbierto) {
                 $turnosDelDia = [['apertura' => '00:00', 'cierre' => '23:59']];
+            } elseif (
+                is_array($horariosLocal) &&
+                isset($horariosLocal['excepciones']) &&
+                is_array($horariosLocal['excepciones']) &&
+                array_key_exists($fecha, $horariosLocal['excepciones'])
+            ) {
+                // Prioridad: horario especial configurado para esta fecha puntual (ej. 24/12 horario corrido o feriado cerrado)
+                $configDia = $horariosLocal['excepciones'][$fecha];
             } elseif (is_array($horariosLocal) && isset($horariosLocal[$diaClave])) {
                 $configDia = $horariosLocal[$diaClave];
-                
-                // Formato Nuevo: { abierto: true, turnos: [{apertura: '09', cierre: '18'}] }
+            }
+
+            if (!$siempreAbierto && $configDia !== null) {
+                // Formato Nuevo: { abierto: true, turnos: [{apertura: '09:00', cierre: '18:00'}] o ["09:00-18:00"] }
                 if (is_array($configDia) && isset($configDia['abierto'])) {
-                    if ($configDia['abierto'] && isset($configDia['turnos'])) {
-                        $turnosDelDia = $configDia['turnos'];
-                    }
-                } 
-                // Formato Viejo: ["09:00-13:00", "17:00-21:00"]
-                elseif (is_array($configDia)) {
-                    foreach ($configDia as $rango) {
-                        $partes = explode('-', $rango);
-                        if (count($partes) === 2) {
-                            $turnosDelDia[] = ['apertura' => trim($partes[0]), 'cierre' => trim($partes[1])];
+                    if ($configDia['abierto'] && isset($configDia['turnos']) && is_array($configDia['turnos'])) {
+                        foreach ($configDia['turnos'] as $t) {
+                            if (is_array($t) && !empty($t['apertura']) && !empty($t['cierre'])) {
+                                $turnosDelDia[] = ['apertura' => trim($t['apertura']), 'cierre' => trim($t['cierre'])];
+                            } elseif (is_string($t)) {
+                                $partes = explode('-', $t);
+                                if (count($partes) === 2) {
+                                    $turnosDelDia[] = ['apertura' => trim($partes[0]), 'cierre' => trim($partes[1])];
+                                }
+                            }
                         }
                     }
                 }
-                // Formato String Ãºnico: "09:00-18:00"
+                // Formato Viejo: ["09:00-13:00", "17:00-21:00"]
+                elseif (is_array($configDia)) {
+                    foreach ($configDia as $rango) {
+                        if (is_string($rango)) {
+                            $partes = explode('-', $rango);
+                            if (count($partes) === 2) {
+                                $turnosDelDia[] = ['apertura' => trim($partes[0]), 'cierre' => trim($partes[1])];
+                            }
+                        }
+                    }
+                }
+                // Formato String unico: "09:00-18:00"
                 elseif (is_string($configDia) && strtolower(trim($configDia)) !== 'cerrado') {
                     $partes = explode('-', $configDia);
                     if (count($partes) === 2) {
@@ -199,8 +224,9 @@ class TurnoController extends Controller
                 }
                 $fin = $ini->copy()->addMinutes($durReserva);
                 $rangosOcupados[] = [
-                    'inicio' => $ini,
-                    'fin'    => $fin,
+                    'inicio'     => $ini,
+                    'fin'        => $fin,
+                    'idservicio' => $det ? (int) $det->idservicio : null,
                 ];
             }
 
@@ -232,18 +258,34 @@ class TurnoController extends Controller
 
                 $inicioTurno = Carbon::parse($fecha . ' ' . $turno['apertura'], 'America/Argentina/Buenos_Aires');
                 $finTurno = Carbon::parse($fecha . ' ' . $turno['cierre'], 'America/Argentina/Buenos_Aires');
+                if ($finTurno->lte($inicioTurno)) {
+                    $finTurno->addDay();
+                }
+                $finConTolerancia = $finTurno->copy()->addMinutes($toleranciaCierreMin);
                 $currentSlot = clone $inicioTurno;
 
-                while ($currentSlot->copy()->addMinutes($duracion)->lte($finTurno)) {
+                while (
+                    $currentSlot->lt($finTurno) &&
+                    $currentSlot->copy()->addMinutes($duracionServicio)->lte($finConTolerancia)
+                ) {
                     $slotInicio = $currentSlot->copy();
                     $slotFin = $currentSlot->copy()->addMinutes($duracion);
                     $horaStr = $slotInicio->format('H:i');
                     $esFuturo = !$esHoy || $slotInicio->gt($ahora);
                     
                     // Comprobar si solapa con turnos tomados respetando la capacidad del personal
+                    // y tolerando hasta 15 min de cruce de borde cuando son servicios distintos
                     $solapadosCount = 0;
                     foreach ($rangosOcupados as $ocupado) {
-                        if ($slotInicio->lt($ocupado['fin']) && $slotFin->gt($ocupado['inicio'])) {
+                        if ($this->hayConflictoHorario(
+                            $slotInicio,
+                            $slotFin,
+                            $ocupado['inicio'],
+                            $ocupado['fin'],
+                            (int) $servicio->idservicio,
+                            $ocupado['idservicio'] ?? null,
+                            $duracion
+                        )) {
                             $solapadosCount++;
                         }
                     }
@@ -385,7 +427,15 @@ class TurnoController extends Controller
                     }
                     $fin = $ini->copy()->addMinutes($durReserva);
 
-                    if ($nuevoInicio->lt($fin) && $nuevoFin->gt($ini)) {
+                    if ($this->hayConflictoHorario(
+                        $nuevoInicio,
+                        $nuevoFin,
+                        $ini,
+                        $fin,
+                        (int) $servicio->idservicio,
+                        $det ? (int) $det->idservicio : null,
+                        $minutosPorTurno
+                    )) {
                         $solapadosCount++;
                     }
                 }
@@ -584,7 +634,15 @@ class TurnoController extends Controller
                     }
                     $fin = $ini->copy()->addMinutes($durReserva);
 
-                    if ($slotCheck->lt($fin) && $slotFinAdmin->gt($ini)) {
+                    if ($this->hayConflictoHorario(
+                        $slotCheck,
+                        $slotFinAdmin,
+                        $ini,
+                        $fin,
+                        (int) $servicio->idservicio,
+                        $det ? (int) $det->idservicio : null,
+                        $duracionAdmin
+                    )) {
                         $solapadosCount++;
                     }
                 }
@@ -778,6 +836,15 @@ class TurnoController extends Controller
     public function completar(Request $request, $id)
     {
         $turnoActual = Pedido::with('detalles.servicio')->findOrFail($id);
+
+        // Blindaje contra doble cobro / doble descuento de stock
+        if ($turnoActual->estado_atencion === 'completado') {
+            return response()->json([
+                'success' => false,
+                'error'   => 'Este turno ya fue completado y cobrado anteriormente.',
+            ], 422);
+        }
+
         $turnoActual->update(['estado_atencion' => 'completado', 'estado' => 'entregado']);
 
         // Auto-asignar o manual id_empleado en DetallePedido
@@ -950,7 +1017,61 @@ class TurnoController extends Controller
             }
         }
 
-        return response()->json(['success' => true, 'mensaje' => 'Turno completado exitosamente']);
+        // 5. Consumo de producto fijo incluido en el servicio (ej: bebida VIP)
+        $stockWarnings = [];
+        $descontarIncluido = $request->has('descontar_producto_incluido')
+            ? $request->boolean('descontar_producto_incluido')
+            : true;
+
+        if (
+            $descontarIncluido &&
+            \Illuminate\Support\Facades\Schema::hasTable('servicio_articulos') &&
+            \Illuminate\Support\Facades\Schema::hasTable('consumos_servicio')
+        ) {
+            $servicioDelTurno = $turnoActual->detalles->first()?->servicio;
+            if ($servicioDelTurno) {
+                $incluidos = \App\Models\ServicioArticulo::with('articulo')
+                    ->where('idservicio', $servicioDelTurno->idservicio)
+                    ->get();
+
+                foreach ($incluidos as $inc) {
+                    $art = $inc->articulo;
+                    if (!$art) continue;
+
+                    $qty = (float) $inc->cantidad;
+                    $controlaStock = $art->controla_stock !== false;
+
+                    if ($controlaStock) {
+                        $esDecimal = in_array($art->tipo_venta, ['peso', 'volumen'], true);
+                        $disponible = $esDecimal ? (float) $art->stock_decimal : (float) $art->stock;
+                        if ($disponible < $qty) {
+                            $stockWarnings[] = "{$art->nombre} sin stock suficiente (había {$disponible})";
+                        }
+                        if ($esDecimal) {
+                            $art->stock_decimal = max(0, round((float) $art->stock_decimal - $qty, 3));
+                        } else {
+                            $art->stock = max(0, (int) $art->stock - (int) round($qty));
+                        }
+                        $art->save();
+                    }
+
+                    \App\Models\ConsumoServicio::create([
+                        'id_local'       => $localId,
+                        'pedido_id'      => $turnoActual->id,
+                        'idservicio'     => $servicioDelTurno->idservicio,
+                        'idarticulo'     => $art->idarticulo,
+                        'cantidad'       => $qty,
+                        'costo_unitario' => $art->precio_costo,
+                    ]);
+                }
+            }
+        }
+
+        return response()->json([
+            'success'       => true,
+            'mensaje'       => 'Turno completado exitosamente',
+            'stockWarnings' => $stockWarnings,
+        ]);
     }
 
     public function cancelar($id)
@@ -985,7 +1106,13 @@ class TurnoController extends Controller
         // SoluciÃ³n al bug de medianoche UTC: usar la fecha local correcta
         $fechaHoy = $request->query('fecha', \Carbon\Carbon::now('America/Argentina/Buenos_Aires')->toDateString());
 
-        $pedidos = Pedido::with('detalles.servicio', 'detalles.recurso')
+        $withQueue = ['detalles.servicio', 'detalles.recurso'];
+        $hasServicioArticulos = \Illuminate\Support\Facades\Schema::hasTable('servicio_articulos');
+        if ($hasServicioArticulos) {
+            $withQueue[] = 'detalles.servicio.articulosIncluidos.articulo:idarticulo,nombre,stock,stock_decimal,tipo_venta,controla_stock';
+        }
+
+        $pedidos = Pedido::with($withQueue)
             ->where('tipo_pedido', 'servicio')
             ->where('id_local', $localId)
             ->where('fecha_servicio', '>=', \Carbon\Carbon::now('America/Argentina/Buenos_Aires')->subDays(30)->toDateString())
@@ -995,8 +1122,24 @@ class TurnoController extends Controller
             ->orderBy('hora_estimada', 'asc')
             ->get();
             
-        $result = $pedidos->map(function ($p) {
+        $result = $pedidos->map(function ($p) use ($hasServicioArticulos) {
             $detalle = $p->detalles->first();
+            $artInc = ($hasServicioArticulos && $detalle && $detalle->servicio)
+                ? $detalle->servicio->articulosIncluidos->first()
+                : null;
+            $productoIncluido = null;
+            if ($artInc && $artInc->articulo) {
+                $art = $artInc->articulo;
+                $esDec = in_array($art->tipo_venta, ['peso', 'volumen'], true);
+                $productoIncluido = [
+                    'idarticulo'     => $art->idarticulo,
+                    'nombre'         => $art->nombre,
+                    'cantidad'       => (float) $artInc->cantidad,
+                    'stock'          => (float) ($esDec ? $art->stock_decimal : $art->stock),
+                    'controla_stock' => $art->controla_stock !== false,
+                ];
+            }
+
             return [
                 'id' => $p->id,
                 'nombre_cliente' => $p->nombre_cliente,
@@ -1008,7 +1151,8 @@ class TurnoController extends Controller
                 'servicio' => $detalle ? ($detalle->servicio->nombre ?? 'Servicio') : 'Servicio',
                 'precio' => $detalle && $detalle->servicio ? $detalle->servicio->precio : 0,
                 'recurso' => $detalle ? ($detalle->recurso->nombre ?? null) : null,
-                'tipo_reserva' => $detalle && $detalle->servicio ? $detalle->servicio->tipo_reserva : 'cola_virtual'
+                'tipo_reserva' => $detalle && $detalle->servicio ? $detalle->servicio->tipo_reserva : 'cola_virtual',
+                'producto_incluido' => $productoIncluido,
             ];
         });
 
@@ -1112,5 +1256,39 @@ class TurnoController extends Controller
             'success' => true,
             'mensaje' => 'Horario habilitado nuevamente con Ã©xito'
         ]);
+    }
+
+    /**
+     * Evalúa si dos turnos se superponen de forma incompatible.
+     * - Si es el mismo servicio o empiezan a la misma hora: tolerancia 0 min.
+     * - Si son servicios distintos (y el nuevo dura > 20 min): tolera hasta 15 min de cruce en el borde
+     *   para evitar tiempos muertos entre grillas con distinta duración (ej. 15:45-16:45 vs 16:30-17:15).
+     */
+    private function hayConflictoHorario(
+        Carbon $iniA,
+        Carbon $finA,
+        Carbon $iniB,
+        Carbon $finB,
+        int $servicioIdA,
+        ?int $servicioIdB,
+        int $duracionA
+    ): bool {
+        if (!$iniA->lt($finB) || !$finA->gt($iniB)) {
+            return false;
+        }
+
+        // Nunca permitir dos turnos arrancando a la misma hora
+        if ($iniA->equalTo($iniB)) {
+            return true;
+        }
+
+        $solapeIni = $iniA->gt($iniB) ? $iniA : $iniB;
+        $solapeFin = $finA->lt($finB) ? $finA : $finB;
+        $solapeMin = $solapeIni->lt($solapeFin) ? $solapeIni->diffInMinutes($solapeFin) : 0;
+
+        $sonDistintosServicios = $servicioIdB !== null && $servicioIdB !== $servicioIdA;
+        $tolerancia = ($sonDistintosServicios && $duracionA > 20) ? 15 : 0;
+
+        return $solapeMin > $tolerancia;
     }
 }
