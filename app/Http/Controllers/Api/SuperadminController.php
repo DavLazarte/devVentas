@@ -86,6 +86,9 @@ class SuperadminController extends Controller
                 'redes_sociales' => $redes ?: null,
                 'instagram' => is_array($redes) ? ($redes['instagram'] ?? '') : '',
                 'estado' => $l->estado,
+                'aviso_cobro_estado' => $l->aviso_cobro_estado ?? 'ninguno',
+                'aviso_cobro_mensaje' => $l->aviso_cobro_mensaje ?? null,
+                'aviso_cobro_fecha' => $l->aviso_cobro_fecha ? substr((string) $l->aviso_cobro_fecha, 0, 10) : null,
                 'plan' => $l->plan,
                 'tipo' => $l->tipo,
                 'destacado' => (bool) $l->destacado,
@@ -370,6 +373,25 @@ class SuperadminController extends Controller
 
         \Illuminate\Support\Facades\Cache::forget('marketplace_feed_home');
 
+        // Notificar por Web Push a todos los usuarios de la app / guía si el anuncio está activo
+        if (($anuncio->estado ?? 'activo') === 'activo') {
+            try {
+                $targetUrl = '/tienda';
+                if ($anuncio->local_id) {
+                    $loc = Local::find($anuncio->local_id);
+                    if ($loc && $loc->slug) {
+                        $targetUrl = "/tienda/local/{$loc->slug}";
+                    }
+                }
+                app(\App\Services\PushNotificationService::class)->broadcastToGuia([
+                    'title' => $anuncio->titulo,
+                    'body'  => $anuncio->descripcion ?: 'Mirá esta novedad en Qhatu.',
+                    'url'   => $targetUrl,
+                    'tag'   => "qhatu-anuncio-{$anuncio->id}",
+                ]);
+            } catch (\Throwable $e) {}
+        }
+
         return response()->json([
             'message' => 'Anuncio creado correctamente',
             'anuncio' => $anuncio->load('local:id,nombre,slug,foto_logo')
@@ -409,6 +431,25 @@ class SuperadminController extends Controller
         ]);
 
         \Illuminate\Support\Facades\Cache::forget('marketplace_feed_home');
+
+        // Notificar por Web Push a todos los usuarios de la app / guía si el anuncio está activo
+        if (($anuncio->estado ?? 'activo') === 'activo') {
+            try {
+                $targetUrl = '/tienda';
+                if ($anuncio->local_id) {
+                    $loc = Local::find($anuncio->local_id);
+                    if ($loc && $loc->slug) {
+                        $targetUrl = "/tienda/local/{$loc->slug}";
+                    }
+                }
+                app(\App\Services\PushNotificationService::class)->broadcastToGuia([
+                    'title' => $anuncio->titulo,
+                    'body'  => $anuncio->descripcion ?: 'Mirá esta novedad en Qhatu.',
+                    'url'   => $targetUrl,
+                    'tag'   => "qhatu-anuncio-{$anuncio->id}",
+                ]);
+            } catch (\Throwable $e) {}
+        }
 
         return response()->json([
             'message' => 'Anuncio creado correctamente',
@@ -578,6 +619,9 @@ class SuperadminController extends Controller
             'descripcion' => 'nullable|string',
             'horario' => 'nullable|string',
             'estado' => 'sometimes|string|in:activo,inactivo,pendiente',
+            'aviso_cobro_estado' => 'sometimes|string|in:ninguno,por_vencer,vencido',
+            'aviso_cobro_mensaje' => 'nullable|string|max:255',
+            'aviso_cobro_fecha' => 'nullable|date',
             'destacado' => 'sometimes',
             'plan' => 'sometimes|string',
             'plan_id' => 'sometimes|integer|exists:planes,id',
@@ -606,6 +650,19 @@ class SuperadminController extends Controller
         }
 
         if ($request->has('estado')) $local->estado = $request->estado;
+        if ($request->has('aviso_cobro_estado') && \Illuminate\Support\Facades\Schema::hasColumn('locales', 'aviso_cobro_estado')) {
+            $local->aviso_cobro_estado = $request->aviso_cobro_estado;
+            if ($request->aviso_cobro_estado === 'ninguno') {
+                $local->aviso_cobro_mensaje = null;
+                $local->aviso_cobro_fecha = null;
+            }
+        }
+        if ($request->has('aviso_cobro_mensaje') && \Illuminate\Support\Facades\Schema::hasColumn('locales', 'aviso_cobro_mensaje')) {
+            $local->aviso_cobro_mensaje = $request->aviso_cobro_mensaje ?: null;
+        }
+        if ($request->has('aviso_cobro_fecha') && \Illuminate\Support\Facades\Schema::hasColumn('locales', 'aviso_cobro_fecha')) {
+            $local->aviso_cobro_fecha = $request->aviso_cobro_fecha ?: null;
+        }
         if ($request->has('destacado')) $local->destacado = filter_var($request->destacado, FILTER_VALIDATE_BOOLEAN);
         if ($request->has('plan')) {
             $local->plan = $request->plan;

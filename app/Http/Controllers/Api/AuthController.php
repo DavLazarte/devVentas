@@ -40,9 +40,15 @@ class AuthController extends Controller
                 'email'     => $user->email,
                 'role'      => $user->role_id,
                 'role_name' => $user->role->name ?? null,
-                'local_id'  => $local?->id,
+                'local_id'     => $local?->id,
                 'local_nombre' => $local?->nombre,
                 'local_tipo'   => $local?->tipo,
+                'local_estado' => $local?->estado,
+                'aviso_cobro'  => $local ? [
+                    'estado'  => $local->aviso_cobro_estado ?? 'ninguno',
+                    'mensaje' => $local->aviso_cobro_mensaje ?? null,
+                    'fecha'   => $local->aviso_cobro_fecha ? substr((string) $local->aviso_cobro_fecha, 0, 10) : null,
+                ] : null,
                 'plan_info'    => $local?->planInfo,
             ],
             'token' => $token,
@@ -64,6 +70,12 @@ class AuthController extends Controller
                 'local_id'     => $local?->id,
                 'local_nombre' => $local?->nombre,
                 'local_tipo'   => $local?->tipo,
+                'local_estado' => $local?->estado,
+                'aviso_cobro'  => $local ? [
+                    'estado'  => $local->aviso_cobro_estado ?? 'ninguno',
+                    'mensaje' => $local->aviso_cobro_mensaje ?? null,
+                    'fecha'   => $local->aviso_cobro_fecha ? substr((string) $local->aviso_cobro_fecha, 0, 10) : null,
+                ] : null,
                 'plan_info'    => $local?->planInfo,
             ]
         ]);

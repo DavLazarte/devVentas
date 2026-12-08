@@ -493,7 +493,7 @@ class TurnoController extends Controller
             }
 
             // 3. Crear el Pedido (Turno)
-            $pedido = Pedido::create([
+            $pedidoAttrs = [
                 'id_local' => $request->id_local,
                 'nombre_cliente' => $request->nombre_cliente,
                 'telefono' => $request->telefono,
@@ -509,7 +509,11 @@ class TurnoController extends Controller
                 'token_publico' => Str::random(32),
                 'subtotal' => $servicio->precio,
                 'total' => $servicio->precio,
-            ]);
+            ];
+            if ($request->filled('push_endpoint') && \Illuminate\Support\Facades\Schema::hasColumn('pedidos', 'push_endpoint_hash')) {
+                $pedidoAttrs['push_endpoint_hash'] = hash('sha256', (string) $request->input('push_endpoint'));
+            }
+            $pedido = Pedido::create($pedidoAttrs);
 
             // Asignar id_empleado si existe (o el forzado por frontend)
             $infoRelStore = $this->resolverServiciosYEmpleadosRelacionados($servicio);
@@ -558,6 +562,19 @@ class TurnoController extends Controller
             }
 
             DB::commit();
+
+            // Notificación Web Push al dueño del local (no bloquea el flujo si falla)
+            try {
+                $servicioNombre = $servicio?->nombre ?? 'un servicio';
+                $clienteNombre = $pedido->nombre_cliente ?: 'Un cliente';
+                $horaTxt = $horaEstimada ? " · {$horaEstimada}" : '';
+                app(\App\Services\PushNotificationService::class)->sendToLocalOwner((int) $request->id_local, [
+                    'title' => 'Nuevo turno agendado',
+                    'body'  => "{$clienteNombre} sacó turno para {$servicioNombre}{$horaTxt}",
+                    'url'   => '/turnos',
+                    'tag'   => "qhatu-turno-{$pedido->id}",
+                ]);
+            } catch (\Throwable $e) {}
 
             return response()->json([
                 'success' => true,
@@ -1143,6 +1160,7 @@ class TurnoController extends Controller
             return [
                 'id' => $p->id,
                 'nombre_cliente' => $p->nombre_cliente,
+                'telefono' => $p->telefono,
                 'posicion_cola' => $p->posicion_cola,
                 'slot_hora' => $p->hora_inicio, 
                 'hora_estimada' => $p->hora_estimada,

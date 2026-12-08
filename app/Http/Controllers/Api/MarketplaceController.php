@@ -578,6 +578,19 @@ class MarketplaceController extends Controller
             }
 
             \Illuminate\Support\Facades\DB::commit();
+
+            // Notificación Web Push al dueño del local
+            try {
+                $clienteNombre = $pedido->nombre_cliente ?: 'Un cliente';
+                $totalFmt = number_format((float) $pedido->total, 0, ',', '.');
+                app(\App\Services\PushNotificationService::class)->sendToLocalOwner((int) $pedido->id_local, [
+                    'title' => 'Nuevo pedido recibido',
+                    'body'  => "{$clienteNombre} realizó un pedido por \${$totalFmt}",
+                    'url'   => '/pedidos',
+                    'tag'   => "qhatu-pedido-{$pedido->id}",
+                ]);
+            } catch (\Throwable $e) {}
+
             return response()->json(['success' => true, 'pedido_id' => $pedido->id, 'message' => 'Pedido creado exitosamente']);
 
         } catch (\Exception $e) {

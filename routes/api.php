@@ -38,6 +38,13 @@ Route::prefix('staff')->group(function () {
     Route::patch('/{token}/turnos/{id}/cancelar',  [\App\Http\Controllers\Api\StaffController::class, 'cancelar']);
 });
 
+// ── Portal Preventista / Repartidor (sin auth, acceso por token_staff) ──
+Route::prefix('reparto')->group(function () {
+    Route::get('/{token}', [\App\Http\Controllers\Api\RepartoStaffController::class, 'show']);
+    Route::post('/{token}/pedidos', [\App\Http\Controllers\Api\RepartoStaffController::class, 'storePedido']);
+    Route::patch('/{token}/pedidos/{id}/entregar', [\App\Http\Controllers\Api\RepartoStaffController::class, 'entregarPedido']);
+});
+
 // ──────────────────────────────────────────────
 // Marketplace Público (Tienda Dux)
 // ──────────────────────────────────────────────
@@ -67,6 +74,13 @@ Route::prefix('tienda')->group(function () {
     Route::patch('/turnos/status/{token}/cancelar', [\App\Http\Controllers\Api\TurnoController::class, 'cancelarPublico']);
 });
 
+// ── Notificaciones Web Push (públicas para suscripción de guía y POS) ──
+Route::prefix('push')->group(function () {
+    Route::get('/public-key',  [\App\Http\Controllers\Api\PushSubscriptionController::class, 'publicKey']);
+    Route::post('/subscribe',  [\App\Http\Controllers\Api\PushSubscriptionController::class, 'subscribe']);
+    Route::post('/unsubscribe',[\App\Http\Controllers\Api\PushSubscriptionController::class, 'unsubscribe']);
+});
+
 // Planes públicos (para mostrar en pricing page)
 Route::get('/planes', function () {
     return response()->json(\App\Models\Plan::where('estado', true)->orderBy('orden')->get());
@@ -77,6 +91,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/user', [AuthController::class, 'user']);
     Route::put('/user/password', [AuthController::class, 'changePassword']);
     Route::post('/logout', [AuthController::class, 'logout']);
+    Route::post('/push/test', [\App\Http\Controllers\Api\PushSubscriptionController::class, 'sendTest']);
+    Route::post('/superadmin/locales/{id}/notificar-nuevo', [\App\Http\Controllers\Api\PushSubscriptionController::class, 'notifyNewLocal']);
 
     // ──────────────────────────────────────────────
     // Agente IA (endpoints para n8n Code Tool)
@@ -206,6 +222,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/clientes-pos/{id}/consumir-saldo-favor', [ClienteController::class, 'consumirSaldoFavor']);
         Route::post('/clientes-pos/{id}/pagar-comision', [ClienteController::class, 'pagarComision']);
         Route::get('/clientes-pos/{id}/cortes', [ClienteController::class, 'getCortesEmpleado']);
+        Route::post('/clientes-pos/{id}/regenerar-token-staff', [ClienteController::class, 'regenerarTokenStaff']);
     });
 
     // Caja (requiere plan con caja)

@@ -10,6 +10,7 @@ use App\Models\Venta;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ClienteController extends Controller
 {
@@ -663,11 +664,17 @@ class ClienteController extends Controller
                     'createdAt'   => $s->created_at?->toISOString(),
                 ]);
 
+            if (empty($c->token_staff)) {
+                $c->token_staff = Str::random(32);
+                $c->save();
+            }
+
             return [
                 'id'                  => (string) $c->idpersona,
                 'name'                => $c->nombre,
                 'phone'               => $c->telefono ?? '',
                 'type'                => 'empleado',
+                'token_staff'         => $c->token_staff,
                 'balance'             => 0,
                 'cortes_hoy'          => $cortesHoy,
                 'recaudado_hoy'       => $recaudadoHoy,
@@ -999,6 +1006,30 @@ class ClienteController extends Controller
             'page'                => $page,
             'limit'               => $limit,
             'has_more'            => $hasMore,
+        ]);
+    }
+
+    /**
+     * POST /api/clientes-pos/{id}/regenerar-token-staff
+     * Genera un nuevo token_staff para revocar el link anterior de un empleado/repartidor.
+     */
+    public function regenerarTokenStaff($id)
+    {
+        $local = $this->getLocal();
+        if (!$local) {
+            return response()->json(['message' => 'No tenés un local asignado.'], 403);
+        }
+
+        $empleado = Persona::where('id_local', $local->id)
+            ->whereIn('tipo_persona', ['empleado', 'instructor', 'staff'])
+            ->findOrFail($id);
+
+        $empleado->token_staff = Str::random(32);
+        $empleado->save();
+
+        return response()->json([
+            'message'     => 'Link regenerado correctamente. El link anterior quedó invalidado.',
+            'token_staff' => $empleado->token_staff,
         ]);
     }
 }

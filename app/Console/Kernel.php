@@ -15,7 +15,10 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule)
     {
-        // $schedule->command('inspire')->hourly();
+        // Recordatorios Web Push 1 hora antes de cada turno fijo (cliente + dueño)
+        $schedule->command('push:recordatorios-turnos')
+            ->everyTenMinutes()
+            ->withoutOverlapping();
     }
 
     /**

@@ -41,7 +41,9 @@ class Pedido extends Model
         'hora_estimada',
         'estado_atencion',      // 'en_espera','siendo_atendido','completado','ausente'
         'notificado',
-        'token_publico'
+        'token_publico',
+        'push_endpoint_hash',
+        'recordatorio_enviado_at',
     ];
 
     protected $casts = [
