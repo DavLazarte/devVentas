@@ -163,4 +163,172 @@ class PushSubscriptionController extends Controller
             'result'  => $result,
         ]);
     }
+
+    /**
+     * GET /api/notificaciones/resumen (auth:sanctum)
+     * Devuelve alertas accionables en vivo para la campanita del POS (0 migraciones):
+     * - Turnos pendientes de confirmación manual (+15 min cierre)
+     * - Pedidos activos (atrasados / hoy / sin fecha)
+     * - Próximos controles / services de Fichas (vencidos últimos 3 días, hoy o mañana)
+     */
+    public function resumenAlertas(Request $request)
+    {
+        $user = $request->user();
+        $local = Local::where('id_user', $user->id)->first();
+        if (!$local) {
+            return response()->json(['total' => 0, 'items' => []]);
+        }
+
+        $hoy = \Carbon\Carbon::today('America/Argentina/Buenos_Aires');
+        $hoyStr = $hoy->toDateString();
+        $mananaStr = $hoy->copy()->addDay()->toDateString();
+        $hace3Str = $hoy->copy()->subDays(3)->toDateString();
+
+        $items = [];
+
+        // 1. Turnos por confirmar manualmente
+        $turnosPorConfirmar = \App\Models\Pedido::where('id_local', $local->id)
+            ->where('tipo_pedido', 'servicio')
+            ->where('estado_atencion', 'en_espera')
+            ->where('estado_reserva', 'pendiente')
+            ->whereDate('fecha_servicio', '>=', $hoyStr)
+            ->orderBy('fecha_servicio', 'asc')
+            ->orderBy('hora_inicio', 'asc')
+            ->limit(5)
+            ->get(['id', 'nombre_cliente', 'fecha_servicio', 'hora_inicio']);
+
+        foreach ($turnosPorConfirmar as $t) {
+            $hora = $t->hora_inicio ? substr((string) $t->hora_inicio, 0, 5) . ' hs' : '';
+            $fecha = $t->fecha_servicio ? \Carbon\Carbon::parse($t->fecha_servicio)->format('d/m') : '';
+            $items[] = [
+                'id'      => "turno-pend-{$t->id}",
+                'tipo'    => 'turno',
+                'nivel'   => 'urgente',
+                'titulo'  => 'Turno por confirmar',
+                'detalle' => trim("{$t->nombre_cliente} · {$fecha} {$hora}"),
+                'url'     => '/turnos',
+            ];
+        }
+
+        // 1b. Turnos nuevos agendados en las últimas 24 hs (en espera)
+        $hace24h = \Carbon\Carbon::now('America/Argentina/Buenos_Aires')->subDay();
+        $turnosNuevos = \App\Models\Pedido::with('detalles.servicio')
+            ->where('id_local', $local->id)
+            ->where('tipo_pedido', 'servicio')
+            ->where('estado_atencion', 'en_espera')
+            ->where('estado_reserva', '!=', 'pendiente')
+            ->where('created_at', '>=', $hace24h)
+            ->orderByDesc('created_at')
+            ->limit(5)
+            ->get();
+
+        foreach ($turnosNuevos as $t) {
+            $serv = $t->detalles->first()?->servicio?->nombre ?? 'Turno';
+            $hora = $t->hora_inicio ? substr((string) $t->hora_inicio, 0, 5) . ' hs' : '';
+            $fecha = $t->fecha_servicio ? \Carbon\Carbon::parse($t->fecha_servicio)->format('d/m') : '';
+            $items[] = [
+                'id'      => "turno-nuevo-{$t->id}",
+                'tipo'    => 'turno',
+                'nivel'   => 'atencion',
+                'titulo'  => 'Nuevo turno agendado',
+                'detalle' => trim("{$t->nombre_cliente} · {$serv} {$fecha} {$hora}"),
+                'url'     => '/turnos',
+            ];
+        }
+
+        // 1c. Turnos cancelados en las últimas 24 hs
+        $turnosCancelados = \App\Models\Pedido::with('detalles.servicio')
+            ->where('id_local', $local->id)
+            ->where('tipo_pedido', 'servicio')
+            ->where('estado_reserva', 'cancelada')
+            ->where('updated_at', '>=', $hace24h)
+            ->orderByDesc('updated_at')
+            ->limit(5)
+            ->get();
+
+        foreach ($turnosCancelados as $t) {
+            $serv = $t->detalles->first()?->servicio?->nombre ?? 'Turno';
+            $hora = $t->hora_inicio ? substr((string) $t->hora_inicio, 0, 5) . ' hs' : '';
+            $items[] = [
+                'id'      => "turno-canc-{$t->id}",
+                'tipo'    => 'turno',
+                'nivel'   => 'urgente',
+                'titulo'  => 'Turno cancelado',
+                'detalle' => trim("{$t->nombre_cliente} · {$serv} {$hora}"),
+                'url'     => '/turnos',
+            ];
+        }
+
+        // 2. Pedidos pendientes / en proceso (atrasados, hoy o nuevos)
+        $pedidosBase = \App\Models\Pedido::where('id_local', $local->id)
+            ->where(function ($q) {
+                $q->where('tipo_pedido', '!=', 'servicio')
+                  ->orWhereNull('tipo_pedido');
+            })
+            ->whereDoesntHave('detalles', function ($qd) {
+                $qd->whereNotNull('idservicio');
+            })
+            ->whereIn('estado', ['pendiente', 'en_proceso']);
+
+        $atrasadosCount = (clone $pedidosBase)->whereNotNull('fecha_servicio')->whereDate('fecha_servicio', '<', $hoyStr)->count();
+        $hoyPedidosCount = (clone $pedidosBase)->whereNotNull('fecha_servicio')->whereDate('fecha_servicio', '=', $hoyStr)->count();
+        $sinFechaCount = (clone $pedidosBase)->whereNull('fecha_servicio')->where('estado', 'pendiente')->count();
+
+        if ($atrasadosCount > 0) {
+            $items[] = [
+                'id'      => 'pedidos-atrasados',
+                'tipo'    => 'pedido',
+                'nivel'   => 'urgente',
+                'titulo'  => $atrasadosCount === 1 ? '1 pedido atrasado' : "{$atrasadosCount} pedidos atrasados",
+                'detalle' => 'Tenés entregas con fecha pasada pendientes.',
+                'url'     => '/pedidos?entrega=atrasados',
+            ];
+        }
+
+        if ($hoyPedidosCount > 0) {
+            $items[] = [
+                'id'      => 'pedidos-hoy',
+                'tipo'    => 'pedido',
+                'nivel'   => 'atencion',
+                'titulo'  => $hoyPedidosCount === 1 ? '1 pedido para entregar hoy' : "{$hoyPedidosCount} pedidos para entregar hoy",
+                'detalle' => 'Revisalos en Pedidos o abrí la Hoja de Ruta.',
+                'url'     => '/pedidos?entrega=hoy',
+            ];
+        }
+
+        if ($sinFechaCount > 0) {
+            $items[] = [
+                'id'      => 'pedidos-nuevos',
+                'tipo'    => 'pedido',
+                'nivel'   => 'info',
+                'titulo'  => $sinFechaCount === 1 ? '1 pedido nuevo pendiente' : "{$sinFechaCount} pedidos nuevos pendientes",
+                'detalle' => 'Ingresados sin fecha asignada.',
+                'url'     => '/pedidos',
+            ];
+        }
+
+        // 3. Próximos controles / services de Fichas (vencidos 3d, hoy o mañana)
+        if (Schema::hasTable('historial_registros')) {
+            $controlesCount = \App\Models\HistorialRegistro::where('id_local', $local->id)
+                ->whereNotNull('proximo_control')
+                ->whereBetween('proximo_control', [$hace3Str, $mananaStr])
+                ->count();
+
+            if ($controlesCount > 0) {
+                $items[] = [
+                    'id'      => 'controles-proximos',
+                    'tipo'    => 'control',
+                    'nivel'   => 'info',
+                    'titulo'  => $controlesCount === 1 ? '1 control / service próximo' : "{$controlesCount} controles / services próximos",
+                    'detalle' => 'Para hoy, mañana o vencidos recientes.',
+                    'url'     => '/',
+                ];
+            }
+        }
+
+        return response()->json([
+            'total' => count($items),
+            'items' => $items,
+        ]);
+    }
 }

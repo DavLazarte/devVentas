@@ -31,7 +31,8 @@ class Articulo extends Model
         'precio_por_unidad_medida',
         'stock_decimal',
         'controla_stock',
-        'precios_por_cantidad'
+        'precios_por_cantidad',
+        'ingredientes_base'
     ];
 
     protected $appends = ['imagen_url', 'precio_minimo', 'precio_maximo', 'stock_total'];
@@ -44,7 +45,8 @@ class Articulo extends Model
         'precio_por_unidad_medida' => 'decimal:2',
         'precio_costo' => 'decimal:2',
         'stock_decimal' => 'decimal:3',
-        'precios_por_cantidad' => 'array'
+        'precios_por_cantidad' => 'array',
+        'ingredientes_base' => 'array'
     ];
 
     public function getImagenUrlAttribute()
@@ -88,6 +90,14 @@ class Articulo extends Model
         return $this->hasOne(ArticuloVariante::class, 'idarticulo', 'idarticulo')
             ->where('es_variante_principal', true)
             ->where('estado', 'activo');
+    }
+
+    public function gruposOpciones()
+    {
+        return $this->belongsToMany(GrupoOpcion::class, 'articulo_grupo_opcion', 'idarticulo', 'grupo_id')
+            ->withPivot(['min_override', 'max_override', 'orden'])
+            ->orderBy('articulo_grupo_opcion.orden')
+            ->withTimestamps();
     }
 
     /**

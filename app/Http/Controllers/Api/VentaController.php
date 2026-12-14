@@ -644,6 +644,36 @@ class VentaController extends Controller
                 ->values();
         }
 
+        // Próximos controles / services de Fichas (próximos 7 días + vencidos últimos 3 días)
+        $controlesProximos = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('historial_registros')) {
+            $hoyCtrl = \Carbon\Carbon::today('America/Argentina/Buenos_Aires');
+            $desdeCtrl = $hoyCtrl->copy()->subDays(3)->toDateString();
+            $hastaCtrl = $hoyCtrl->copy()->addDays(7)->toDateString();
+
+            $controlesProximos = \App\Models\HistorialRegistro::with(['ficha.cliente'])
+                ->where('id_local', $local->id)
+                ->whereNotNull('proximo_control')
+                ->whereBetween('proximo_control', [$desdeCtrl, $hastaCtrl])
+                ->orderBy('proximo_control', 'asc')
+                ->limit(5)
+                ->get()
+                ->map(function ($r) use ($hoyCtrl) {
+                    $fechaCtrl = \Carbon\Carbon::parse($r->proximo_control)->startOfDay();
+                    return [
+                        'id'            => $r->id,
+                        'ficha'         => $r->ficha?->titulo ?? 'Ficha',
+                        'cliente'       => $r->ficha?->cliente?->nombre ?? 'Cliente',
+                        'telefono'      => $r->ficha?->cliente?->telefono ?? '',
+                        'titulo'        => $r->titulo,
+                        'fecha'         => $fechaCtrl->toDateString(),
+                        'diasRestantes' => (int) $hoyCtrl->diffInDays($fechaCtrl, false),
+                    ];
+                })
+                ->values()
+                ->toArray();
+        }
+
         return response()->json([
             'rango'                => $rango,
             'ventasHoy'            => round($ventasHoy, 2),
@@ -674,6 +704,7 @@ class VentaController extends Controller
                 'pendientesHoy' => $turnosPendientesHoy,
                 'proximos'      => $proximosTurnos,
             ],
+            'controlesProximos' => $controlesProximos,
         ]);
     }
 

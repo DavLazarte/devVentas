@@ -396,7 +396,13 @@ class MarketplaceController extends Controller
             })
             ->firstOrFail();
             
-        $query = Articulo::with(['categoria', 'imagenes', 'variantesActivas.atributoValores.atributo', 'variantesActivas.imagenes'])
+        $withProd = ['categoria', 'imagenes', 'variantesActivas.atributoValores.atributo', 'variantesActivas.imagenes'];
+        if (\Illuminate\Support\Facades\Schema::hasTable('grupos_opciones')) {
+            $withProd['gruposOpciones'] = function ($q) {
+                $q->where('activo', true)->with('opcionesDisponibles');
+            };
+        }
+        $query = Articulo::with($withProd)
             ->where('id_local', $local->id)
             ->where('estado', 'activo')
             ->where('mostrar_feed', true);
@@ -515,7 +521,14 @@ class MarketplaceController extends Controller
      */
     public function showProducto($id)
     {
-        $producto = Articulo::with(['local', 'categoria', 'imagenes', 'variantesActivas.atributoValores.atributo', 'variantesActivas.imagenes'])
+        $with = ['local', 'categoria', 'imagenes', 'variantesActivas.atributoValores.atributo', 'variantesActivas.imagenes'];
+        if (\Illuminate\Support\Facades\Schema::hasTable('grupos_opciones')) {
+            $with['gruposOpciones'] = function ($q) {
+                $q->where('activo', true)->with('opcionesDisponibles');
+            };
+        }
+
+        $producto = Articulo::with($with)
             ->where('estado', 'activo')
             ->where('mostrar_feed', true)
             ->findOrFail($id);
@@ -565,7 +578,7 @@ class MarketplaceController extends Controller
                     $variante = \App\Models\ArticuloVariante::find($item['id_variante']);
                 }
 
-                \App\Models\DetallePedido::create([
+                $detalleAttrs = [
                     'pedido_id' => $pedido->id,
                     'idarticulo' => $item['idarticulo'],
                     'id_variante' => $item['id_variante'] ?? null,
@@ -574,7 +587,11 @@ class MarketplaceController extends Controller
                     'subtotal' => $subtotal,
                     'sku_vendido' => $variante ? $variante->sku : null,
                     'descripcion_variante' => $variante ? $variante->descripcion_variante : null,
-                ]);
+                ];
+                if (!empty($item['opciones']) && \Illuminate\Support\Facades\Schema::hasColumn('detalle_pedidos', 'opciones_seleccionadas')) {
+                    $detalleAttrs['opciones_seleccionadas'] = $item['opciones'];
+                }
+                \App\Models\DetallePedido::create($detalleAttrs);
             }
 
             \Illuminate\Support\Facades\DB::commit();

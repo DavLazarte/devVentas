@@ -81,6 +81,9 @@ Route::prefix('push')->group(function () {
     Route::post('/unsubscribe',[\App\Http\Controllers\Api\PushSubscriptionController::class, 'unsubscribe']);
 });
 
+// ── Presupuesto / Orden de Trabajo PDF público por token ──
+Route::get('/presupuestos/{token}/pdf', [\App\Http\Controllers\Api\FichaClienteController::class, 'presupuestoPdf']);
+
 // Planes públicos (para mostrar en pricing page)
 Route::get('/planes', function () {
     return response()->json(\App\Models\Plan::where('estado', true)->orderBy('orden')->get());
@@ -92,6 +95,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/user/password', [AuthController::class, 'changePassword']);
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::post('/push/test', [\App\Http\Controllers\Api\PushSubscriptionController::class, 'sendTest']);
+    Route::get('/notificaciones/resumen', [\App\Http\Controllers\Api\PushSubscriptionController::class, 'resumenAlertas']);
     Route::post('/superadmin/locales/{id}/notificar-nuevo', [\App\Http\Controllers\Api\PushSubscriptionController::class, 'notifyNewLocal']);
 
     // ──────────────────────────────────────────────
@@ -166,6 +170,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/articulos/{id}', [ArticuloController::class, 'destroy']);
     Route::patch('articulos/{id}/stock', [ArticuloController::class, 'updateStock']);
     Route::patch('articulos/{id}/variantes/{variantId}/stock', [ArticuloController::class, 'updateVariantStock']);
+    Route::put('articulos/{id}/grupos-opciones', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'syncArticuloGrupos']);
+
+    // Grupos de Opciones / Sabores / Modificadores (Heladerías, Gastronomía)
+    Route::get('/grupos-opciones', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'index']);
+    Route::post('/grupos-opciones', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'store']);
+    Route::put('/grupos-opciones/{id}', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'update']);
+    Route::delete('/grupos-opciones/{id}', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'destroy']);
+    Route::patch('/opciones-grupo/{id}/disponible', [\App\Http\Controllers\Api\GrupoOpcionController::class, 'toggleOpcionDisponible']);
 
     // Categorías
     Route::get('/categorias', [\App\Http\Controllers\Api\CategoriaController::class, 'index']);
@@ -204,6 +216,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/turnos/cola', [\App\Http\Controllers\Api\TurnoController::class, 'adminQueue']);
     Route::post('/turnos/admin', [\App\Http\Controllers\Api\TurnoController::class, 'storeAdmin']);
     Route::patch('/turnos/{id}/llamar', [\App\Http\Controllers\Api\TurnoController::class, 'llamar']);
+    Route::patch('/turnos/{id}/confirmar', [\App\Http\Controllers\Api\TurnoController::class, 'confirmar']);
     Route::patch('/turnos/{id}/completar', [\App\Http\Controllers\Api\TurnoController::class, 'completar']);
     Route::patch('/turnos/{id}/cancelar', [\App\Http\Controllers\Api\TurnoController::class, 'cancelar']);
     Route::get('/turnos/bloqueos', [\App\Http\Controllers\Api\TurnoController::class, 'getBloqueos']);
@@ -223,6 +236,15 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/clientes-pos/{id}/pagar-comision', [ClienteController::class, 'pagarComision']);
         Route::get('/clientes-pos/{id}/cortes', [ClienteController::class, 'getCortesEmpleado']);
         Route::post('/clientes-pos/{id}/regenerar-token-staff', [ClienteController::class, 'regenerarTokenStaff']);
+
+        // Fichas e Historial Unificado (Consultorios, Talleres, Veterinarias, Estética)
+        Route::get('/clientes-pos/{id}/fichas', [\App\Http\Controllers\Api\FichaClienteController::class, 'index']);
+        Route::post('/clientes-pos/{id}/fichas', [\App\Http\Controllers\Api\FichaClienteController::class, 'store']);
+        Route::put('/fichas/{id}', [\App\Http\Controllers\Api\FichaClienteController::class, 'update']);
+        Route::delete('/fichas/{id}', [\App\Http\Controllers\Api\FichaClienteController::class, 'destroy']);
+        Route::post('/fichas/{id}/registros', [\App\Http\Controllers\Api\FichaClienteController::class, 'storeRegistro']);
+        Route::patch('/historial-registros/{id}', [\App\Http\Controllers\Api\FichaClienteController::class, 'updateRegistro']);
+        Route::delete('/historial-registros/{id}', [\App\Http\Controllers\Api\FichaClienteController::class, 'destroyRegistro']);
     });
 
     // Caja (requiere plan con caja)

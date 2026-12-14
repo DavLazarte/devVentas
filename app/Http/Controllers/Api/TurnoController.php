@@ -492,6 +492,15 @@ class TurnoController extends Controller
                 $horaEstimada = Carbon::now()->addMinutes(($miPosicion - 1) * $minutosPorTurno)->format('H:i:s');
             }
 
+            // Si el turno fijo se extiende hasta +15 min después del cierre, queda pendiente de confirmación manual
+            $estadoReserva = 'confirmada';
+            if ($esFijo && !empty($request->slot_hora) && !empty($request->fecha_servicio)) {
+                $localObj = \App\Models\Local::find($request->id_local);
+                if ($localObj && $this->turnoExcedeCierreNormal($localObj, $request->fecha_servicio, $request->slot_hora, (int) ($servicio->duracion_minutos ?? 30))) {
+                    $estadoReserva = 'pendiente';
+                }
+            }
+
             // 3. Crear el Pedido (Turno)
             $pedidoAttrs = [
                 'id_local' => $request->id_local,
@@ -500,7 +509,7 @@ class TurnoController extends Controller
                 'notas_entrega' => $request->notas_entrega,
                 'tipo_pedido' => 'servicio',
                 'estado' => 'pendiente',
-                'estado_reserva' => 'confirmada',
+                'estado_reserva' => $estadoReserva,
                 'fecha_servicio' => $request->fecha_servicio,
                 'hora_inicio' => $request->slot_hora, // Usamos slot_hora
                 'posicion_cola' => $miPosicion,
@@ -569,8 +578,10 @@ class TurnoController extends Controller
                 $clienteNombre = $pedido->nombre_cliente ?: 'Un cliente';
                 $horaTxt = $horaEstimada ? " · {$horaEstimada}" : '';
                 app(\App\Services\PushNotificationService::class)->sendToLocalOwner((int) $request->id_local, [
-                    'title' => 'Nuevo turno agendado',
-                    'body'  => "{$clienteNombre} sacó turno para {$servicioNombre}{$horaTxt}",
+                    'title' => $estadoReserva === 'pendiente' ? 'Último turno por confirmar' : 'Nuevo turno agendado',
+                    'body'  => $estadoReserva === 'pendiente'
+                        ? "{$clienteNombre} pidió turno cerca del cierre ({$servicioNombre}{$horaTxt}). Tocá para confirmar."
+                        : "{$clienteNombre} sacó turno para {$servicioNombre}{$horaTxt}",
                     'url'   => '/turnos',
                     'tag'   => "qhatu-turno-{$pedido->id}",
                 ]);
@@ -1091,6 +1102,33 @@ class TurnoController extends Controller
         ]);
     }
 
+    public function confirmar($id)
+    {
+        $user = auth('sanctum')->user();
+        $local = \App\Models\Local::where('id_user', $user->id)->first();
+        $turno = Pedido::where('id_local', $local?->id)->findOrFail($id);
+        $turno->update([
+            'estado_reserva' => 'confirmada',
+            'fecha_confirmacion' => Carbon::now('America/Argentina/Buenos_Aires'),
+        ]);
+
+        // Si el cliente tenía push activo, avisarle que su turno quedó confirmado
+        if (!empty($turno->push_endpoint_hash)) {
+            try {
+                $localNombre = $local?->nombre ?? 'el local';
+                $horaTxt = $turno->hora_inicio ? ' a las ' . substr((string) $turno->hora_inicio, 0, 5) . ' hs' : '';
+                app(\App\Services\PushNotificationService::class)->sendToEndpointHash($turno->push_endpoint_hash, [
+                    'title' => '¡Turno confirmado!',
+                    'body'  => "{$localNombre} confirmó tu turno{$horaTxt}. ¡Te esperamos!",
+                    'url'   => $turno->token_publico ? "/tienda/turno/{$turno->token_publico}" : '/tienda',
+                    'tag'   => "qhatu-turno-ok-{$turno->id}",
+                ]);
+            } catch (\Throwable $e) {}
+        }
+
+        return response()->json(['success' => true, 'estado_reserva' => 'confirmada']);
+    }
+
     public function cancelar($id)
     {
         $turno = Pedido::findOrFail($id);
@@ -1099,17 +1137,48 @@ class TurnoController extends Controller
             'estado_reserva' => 'cancelada',
             'estado' => 'cancelado'
         ]);
+
+        // Avisar por Push al cliente si tenía alertas activas
+        if (!empty($turno->push_endpoint_hash)) {
+            try {
+                $local = \App\Models\Local::find($turno->id_local);
+                $localNombre = $local?->nombre ?? 'el local';
+                $horaTxt = $turno->hora_inicio ? ' de las ' . substr((string) $turno->hora_inicio, 0, 5) . ' hs' : '';
+                app(\App\Services\PushNotificationService::class)->sendToEndpointHash($turno->push_endpoint_hash, [
+                    'title' => 'Turno cancelado',
+                    'body'  => "{$localNombre} canceló tu turno{$horaTxt}.",
+                    'url'   => $turno->token_publico ? "/tienda/turno/{$turno->token_publico}" : '/tienda',
+                    'tag'   => "qhatu-turno-canc-{$turno->id}",
+                ]);
+            } catch (\Throwable $e) {}
+        }
+
         return response()->json(['success' => true]);
     }
 
     public function cancelarPublico($token)
     {
-        $turno = Pedido::where('token_publico', $token)->firstOrFail();
+        $turno = Pedido::with('detalles.servicio')->where('token_publico', $token)->firstOrFail();
         $turno->update([
             'estado_atencion' => 'ausente',
             'estado_reserva' => 'cancelada',
             'estado' => 'cancelado'
         ]);
+
+        // Avisar por Push al dueño del local que el cliente canceló su turno
+        try {
+            $clienteNombre = $turno->nombre_cliente ?: 'Un cliente';
+            $servicioNombre = $turno->detalles->first()?->servicio?->nombre ?? 'su turno';
+            $horaTxt = $turno->hora_inicio ? ' (' . substr((string) $turno->hora_inicio, 0, 5) . ' hs)' : '';
+            $fechaTxt = $turno->fecha_servicio ? ' del ' . Carbon::parse($turno->fecha_servicio)->format('d/m') : '';
+            app(\App\Services\PushNotificationService::class)->sendToLocalOwner((int) $turno->id_local, [
+                'title' => 'Turno cancelado por cliente',
+                'body'  => "{$clienteNombre} canceló {$servicioNombre}{$fechaTxt}{$horaTxt}.",
+                'url'   => '/turnos',
+                'tag'   => "qhatu-turno-canc-cli-{$turno->id}",
+            ]);
+        } catch (\Throwable $e) {}
+
         return response()->json(['success' => true]);
     }
 
@@ -1165,6 +1234,7 @@ class TurnoController extends Controller
                 'slot_hora' => $p->hora_inicio, 
                 'hora_estimada' => $p->hora_estimada,
                 'estado_atencion' => $p->estado_atencion,
+                'estado_reserva' => $p->estado_reserva,
                 'fecha_servicio' => $p->fecha_servicio,
                 'servicio' => $detalle ? ($detalle->servicio->nombre ?? 'Servicio') : 'Servicio',
                 'precio' => $detalle && $detalle->servicio ? $detalle->servicio->precio : 0,
@@ -1274,6 +1344,55 @@ class TurnoController extends Controller
             'success' => true,
             'mensaje' => 'Horario habilitado nuevamente con Ã©xito'
         ]);
+    }
+
+    /**
+     * Determina si un turno fijo inicia dentro del horario normal pero termina
+     * después del cierre (usando la tolerancia de +15 min).
+     */
+    private function turnoExcedeCierreNormal($local, string $fecha, string $slotHora, int $duracionMin): bool
+    {
+        try {
+            if ($local->siempre_abierto) return false;
+            $horarioData = is_string($local->horario) ? json_decode($local->horario, true) : $local->horario;
+            if (!is_array($horarioData)) return false;
+
+            $carbonFecha = Carbon::parse($fecha, 'America/Argentina/Buenos_Aires');
+            $diasMap = [1 => 'lunes', 2 => 'martes', 3 => 'miercoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sabado', 0 => 'domingo'];
+            $diaNombre = $diasMap[$carbonFecha->dayOfWeek] ?? 'lunes';
+
+            $turnosDelDia = [];
+            if (isset($horarioData['excepciones'][$fecha]) && is_array($horarioData['excepciones'][$fecha])) {
+                $exc = $horarioData['excepciones'][$fecha];
+                if (!empty($exc['turnos']) && is_array($exc['turnos'])) {
+                    $turnosDelDia = $exc['turnos'];
+                }
+            } elseif (isset($horarioData[$diaNombre]) && is_array($horarioData[$diaNombre])) {
+                $infoDia = $horarioData[$diaNombre];
+                if (!empty($infoDia['turnos']) && is_array($infoDia['turnos'])) {
+                    $turnosDelDia = $infoDia['turnos'];
+                }
+            }
+
+            if (empty($turnosDelDia)) return false;
+
+            $inicio = Carbon::parse($fecha . ' ' . $slotHora, 'America/Argentina/Buenos_Aires');
+            $fin = $inicio->copy()->addMinutes(max(1, $duracionMin));
+
+            foreach ($turnosDelDia as $t) {
+                if (is_array($t) && !empty($t['apertura']) && !empty($t['cierre'])) {
+                    $ap = Carbon::parse($fecha . ' ' . trim($t['apertura']), 'America/Argentina/Buenos_Aires');
+                    $ci = Carbon::parse($fecha . ' ' . trim($t['cierre']), 'America/Argentina/Buenos_Aires');
+                    if ($inicio->gte($ap) && $inicio->lt($ci)) {
+                        return $fin->gt($ci);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return false;
     }
 
     /**

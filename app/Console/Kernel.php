@@ -19,6 +19,18 @@ class Kernel extends ConsoleKernel
         $schedule->command('push:recordatorios-turnos')
             ->everyTenMinutes()
             ->withoutOverlapping();
+
+        // Resumen matutino de entregas del día (08:30 hs Argentina)
+        $schedule->command('push:resumen-entregas-hoy')
+            ->dailyAt('08:30')
+            ->timezone('America/Argentina/Buenos_Aires')
+            ->withoutOverlapping();
+
+        // Recordatorio de próximos controles / services de Fichas (09:00 hs Argentina)
+        $schedule->command('push:proximos-controles')
+            ->dailyAt('09:00')
+            ->timezone('America/Argentina/Buenos_Aires')
+            ->withoutOverlapping();
     }
 
     /**

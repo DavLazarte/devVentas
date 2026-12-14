@@ -33,7 +33,11 @@ class ArticuloController extends Controller
             return response()->json(['message' => 'No tenés un local asignado.'], 403);
         }
 
-        $query = Articulo::with(['categoria', 'variantesActivas.atributoValores.atributo', 'imagenes', 'variantesActivas.imagenes'])
+        $with = ['categoria', 'variantesActivas.atributoValores.atributo', 'imagenes', 'variantesActivas.imagenes'];
+        if (\Illuminate\Support\Facades\Schema::hasTable('grupos_opciones')) {
+            $with[] = 'gruposOpciones.opciones';
+        }
+        $query = Articulo::with($with)
             ->where('id_local', $localId);
 
         if ($request->has('search') && $request->search) {
@@ -158,6 +162,10 @@ class ArticuloController extends Controller
             // Decode JSON strings from FormData if necessary
             $variantes = is_string($request->variantes) ? json_decode($request->variantes, true) : $request->variantes;
             $preciosPorCantidad = is_string($request->precios_por_cantidad) ? json_decode($request->precios_por_cantidad, true) : $request->precios_por_cantidad;
+            $rawIngredientes = is_string($request->ingredientes_base) ? json_decode($request->ingredientes_base, true) : $request->ingredientes_base;
+            $ingredientesBase = is_array($rawIngredientes)
+                ? array_values(array_filter(array_map('trim', $rawIngredientes), fn($v) => $v !== ''))
+                : null;
 
             // Find or create category
             $idCategoria = null;
@@ -196,6 +204,9 @@ class ArticuloController extends Controller
             ];
             if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'controla_stock')) {
                 $articuloData['controla_stock'] = $request->has('controla_stock') ? $request->boolean('controla_stock') : true;
+            }
+            if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'ingredientes_base')) {
+                $articuloData['ingredientes_base'] = !empty($ingredientesBase) ? $ingredientesBase : null;
             }
             $articulo = Articulo::create($articuloData);
 
@@ -313,6 +324,10 @@ class ArticuloController extends Controller
             // Decode JSON strings from FormData if necessary
             $variantes = is_string($request->variantes) ? json_decode($request->variantes, true) : $request->variantes;
             $preciosPorCantidad = is_string($request->precios_por_cantidad) ? json_decode($request->precios_por_cantidad, true) : $request->precios_por_cantidad;
+            $rawIngredientes = is_string($request->ingredientes_base) ? json_decode($request->ingredientes_base, true) : $request->ingredientes_base;
+            $ingredientesBase = is_array($rawIngredientes)
+                ? array_values(array_filter(array_map('trim', $rawIngredientes), fn($v) => $v !== ''))
+                : null;
 
             // Find or create category
             $idCategoria = null;
@@ -401,6 +416,9 @@ class ArticuloController extends Controller
                 $updateData['controla_stock'] = $request->has('controla_stock')
                     ? $request->boolean('controla_stock')
                     : ($articulo->controla_stock ?? true);
+            }
+            if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'ingredientes_base') && $request->has('ingredientes_base')) {
+                $updateData['ingredientes_base'] = !empty($ingredientesBase) ? $ingredientesBase : null;
             }
             $articulo->update($updateData);
 
@@ -741,6 +759,26 @@ class ArticuloController extends Controller
             ])->toArray();
         }
 
+        $gruposOpcionesFormateados = [];
+        if ($art->relationLoaded('gruposOpciones')) {
+            $gruposOpcionesFormateados = $art->gruposOpciones->map(fn($g) => [
+                'id'              => $g->id,
+                'nombre'          => $g->nombre,
+                'min_selecciones' => $g->pivot?->min_override !== null ? (int) $g->pivot->min_override : (int) $g->min_selecciones,
+                'max_selecciones' => $g->pivot?->max_override !== null ? (int) $g->pivot->max_override : (int) $g->max_selecciones,
+                'min_override'    => $g->pivot?->min_override !== null ? (int) $g->pivot->min_override : null,
+                'max_override'    => $g->pivot?->max_override !== null ? (int) $g->pivot->max_override : null,
+                'permite_repetir' => (bool) $g->permite_repetir,
+                'activo'          => (bool) $g->activo,
+                'opciones'        => $g->opciones->map(fn($o) => [
+                    'id'           => $o->id,
+                    'nombre'       => $o->nombre,
+                    'precio_extra' => (float) $o->precio_extra,
+                    'disponible'   => (bool) $o->disponible,
+                ])->values()->toArray(),
+            ])->values()->toArray();
+        }
+
         return [
             'id'              => (string) $art->idarticulo,
             'name'            => $art->nombre,
@@ -761,6 +799,8 @@ class ArticuloController extends Controller
             'controla_stock'  => $art->controla_stock === null ? true : (bool) $art->controla_stock,
             'precio_costo'    => $art->precio_costo !== null ? (float) $art->precio_costo : null,
             'variantes'       => $variantesFormateadas,
+            'grupos_opciones' => $gruposOpcionesFormateados,
+            'ingredientes_base' => is_array($art->ingredientes_base) ? $art->ingredientes_base : [],
         ];
     }
 }

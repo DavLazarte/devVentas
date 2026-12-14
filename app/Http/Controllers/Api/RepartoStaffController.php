@@ -543,6 +543,7 @@ class RepartoStaffController extends Controller
                     'productName' => ($d->producto?->nombre ?? 'Producto eliminado') . ($variantName ? ' - ' . $variantName : ''),
                     'quantity'    => $d->cantidad_decimal !== null ? (float) $d->cantidad_decimal : (int) $d->cantidad,
                     'price'       => (float) $d->precio_unitario,
+                    'opciones'    => is_array($d->opciones_seleccionadas) ? $d->opciones_seleccionadas : [],
                 ];
             })->values()->toArray(),
             'total'          => $total,

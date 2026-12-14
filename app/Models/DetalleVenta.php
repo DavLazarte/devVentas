@@ -22,10 +22,12 @@ class DetalleVenta extends Model
         // Campos para venta por peso/volumen
         'cantidad_decimal',
         'unidad_medida_venta',
+        'opciones_seleccionadas',
     ];
 
     protected $casts = [
-        'cantidad_decimal' => 'decimal:3'
+        'cantidad_decimal' => 'decimal:3',
+        'opciones_seleccionadas' => 'array',
     ];
 
     // Relación con el modelo de venta

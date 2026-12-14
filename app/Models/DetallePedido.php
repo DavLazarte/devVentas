@@ -25,6 +25,7 @@ class DetallePedido extends Model
         'recurso_id',
         'cantidad_decimal',
         'unidad_medida_pedido',
+        'opciones_seleccionadas',
     ];
 
     protected $casts = [
@@ -32,6 +33,7 @@ class DetallePedido extends Model
         'precio_unitario' => 'decimal:2',
         'subtotal' => 'decimal:2',
         'cantidad_decimal' => 'decimal:3',
+        'opciones_seleccionadas' => 'array',
     ];
 
     public function empleado()

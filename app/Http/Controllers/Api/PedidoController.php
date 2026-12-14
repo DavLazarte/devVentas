@@ -357,7 +357,7 @@ class PedidoController extends Controller
                 $qty        = (float) $item['quantity'];
                 $esEntero   = abs($qty - round($qty)) < 0.0001;
 
-                DetallePedido::create([
+                $detAttrs = [
                     'pedido_id'            => $pedido->id,
                     'idarticulo'           => $item['productId'],
                     'id_variante'          => $varianteId,
@@ -367,7 +367,11 @@ class PedidoController extends Controller
                     'cantidad_decimal'     => $esEntero ? null : $qty,
                     'precio_unitario'      => $item['price'],
                     'subtotal'             => $item['price'] * $qty,
-                ]);
+                ];
+                if (!empty($item['opciones']) && Schema::hasColumn('detalle_pedidos', 'opciones_seleccionadas')) {
+                    $detAttrs['opciones_seleccionadas'] = $item['opciones'];
+                }
+                DetallePedido::create($detAttrs);
             }
 
             // Registrar ingreso en caja si dejó seña/adelanto
@@ -517,7 +521,7 @@ class PedidoController extends Controller
                 $qty        = (float) $item['quantity'];
                 $esEntero   = abs($qty - round($qty)) < 0.0001;
 
-                DetallePedido::create([
+                $detAttrs = [
                     'pedido_id'            => $pedido->id,
                     'idarticulo'           => $item['productId'],
                     'id_variante'          => $varianteId,
@@ -527,7 +531,11 @@ class PedidoController extends Controller
                     'cantidad_decimal'     => $esEntero ? null : $qty,
                     'precio_unitario'      => $item['price'],
                     'subtotal'             => $item['price'] * $qty,
-                ]);
+                ];
+                if (!empty($item['opciones']) && Schema::hasColumn('detalle_pedidos', 'opciones_seleccionadas')) {
+                    $detAttrs['opciones_seleccionadas'] = $item['opciones'];
+                }
+                DetallePedido::create($detAttrs);
             }
 
             $pedido->total = $request->total;
@@ -653,7 +661,7 @@ class PedidoController extends Controller
             // Crear DetalleVenta + descontar stock por cada ítem del pedido (solo si controla_stock)
             $stockWarnings = [];
             foreach ($pedido->detalles as $detalle) {
-                DetalleVenta::create([
+                $dvAttrs = [
                     'idventa'          => $venta->id,
                     'idarticulo'       => $detalle->idarticulo,
                     'id_variante'      => $detalle->id_variante,
@@ -663,7 +671,11 @@ class PedidoController extends Controller
                     'cantidad_decimal' => $detalle->cantidad_decimal,
                     'precio_venta'     => $detalle->precio_unitario,
                     'estado'           => 'Activo',
-                ]);
+                ];
+                if (!empty($detalle->opciones_seleccionadas) && Schema::hasColumn('detalle_ventas', 'opciones_seleccionadas')) {
+                    $dvAttrs['opciones_seleccionadas'] = $detalle->opciones_seleccionadas;
+                }
+                DetalleVenta::create($dvAttrs);
 
                 $articulo = $detalle->producto;
                 $controlaStock = $articulo ? ($articulo->controla_stock !== false) : true;
@@ -743,6 +755,7 @@ class PedidoController extends Controller
                     'productName' => ($d->producto?->nombre ?? 'Producto eliminado') . ($variantName ? ' - ' . $variantName : ''),
                     'quantity'    => $d->cantidad_decimal !== null ? (float) $d->cantidad_decimal : (int) $d->cantidad,
                     'price'       => (float) $d->precio_unitario,
+                    'opciones'    => is_array($d->opciones_seleccionadas) ? $d->opciones_seleccionadas : [],
                 ];
             })->values()->toArray(),
             'total'          => $total,
