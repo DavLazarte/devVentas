@@ -134,6 +134,11 @@ class CajaController extends Controller
         $ventasEntries = $ventas->map(function($v) {
             $clienteNombre = $v->persona?->nombre;
             $desc = 'Venta #' . $v->id;
+            $primerDetalle = $v->detalles->first();
+            if ($v->detalles->count() === 1 && str_starts_with((string) ($primerDetalle?->producto?->codigo ?? ''), '__VENTA_RAPIDA_')) {
+                $concepto = trim((string) ($primerDetalle->descripcion_variante ?? ''));
+                $desc .= ' · ' . ($concepto !== '' ? $concepto : 'Venta rápida');
+            }
             if ($clienteNombre) {
                 $desc .= ' - ' . $clienteNombre;
             }

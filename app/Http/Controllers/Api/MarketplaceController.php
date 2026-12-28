@@ -423,6 +423,7 @@ class MarketplaceController extends Controller
 
         if ($maxLimit !== null) {
             $allowedIds = Articulo::where('id_local', $local->id)
+                ->where('codigo', 'not like', '__VENTA_RAPIDA_%')
                 ->orderBy('idarticulo', 'desc')
                 ->limit($maxLimit)
                 ->pluck('idarticulo')

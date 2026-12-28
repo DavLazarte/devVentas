@@ -38,7 +38,8 @@ class ArticuloController extends Controller
             $with[] = 'gruposOpciones.opciones';
         }
         $query = Articulo::with($with)
-            ->where('id_local', $localId);
+            ->where('id_local', $localId)
+            ->where('codigo', 'not like', '__VENTA_RAPIDA_%');
 
         if ($request->has('search') && $request->search) {
             $search = $request->search;
@@ -93,6 +94,7 @@ class ArticuloController extends Controller
         $allowedIds = null;
         if ($maxLimit !== null) {
             $allowedIds = Articulo::where('id_local', $localId)
+                ->where('codigo', 'not like', '__VENTA_RAPIDA_%')
                 ->orderBy('idarticulo', 'desc') // Los últimos creados son los permitidos
                 ->limit($maxLimit)
                 ->pluck('idarticulo')

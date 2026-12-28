@@ -145,15 +145,25 @@ class VentaController extends Controller
         }
 
         // ── Pre-fetch artículos y variantes en bulk (evita N+1) ──────────
-        $productIds  = collect($request->items)->pluck('productId')->unique()->values();
+        $tieneVentaRapida = collect($request->items)->contains(function ($i) {
+            return ($i['productId'] ?? null) === 'venta_rapida' || !empty($i['esVentaRapida']);
+        });
+
+        $productIds = collect($request->items)
+            ->filter(fn($i) => ($i['productId'] ?? null) !== 'venta_rapida' && empty($i['esVentaRapida']))
+            ->pluck('productId')
+            ->unique()
+            ->values();
         $varianteIds = collect($request->items)
             ->filter(fn($i) => !empty($i['varianteId']))
             ->pluck('varianteId')->unique()->values();
 
-        $articulos = Articulo::where('id_local', $local->id)
-            ->whereIn('idarticulo', $productIds)
-            ->get()
-            ->keyBy('idarticulo');
+        $articulos = $productIds->isNotEmpty()
+            ? Articulo::where('id_local', $local->id)
+                ->whereIn('idarticulo', $productIds)
+                ->get()
+                ->keyBy('idarticulo')
+            : collect();
 
         $variantes = $varianteIds->isNotEmpty()
             ? ArticuloVariante::whereIn('id_variante', $varianteIds)->get()->keyBy('id_variante')
@@ -161,6 +171,45 @@ class VentaController extends Controller
 
         DB::beginTransaction();
         try {
+            $articuloRapido = null;
+            if ($tieneVentaRapida) {
+                $codigoRapido = '__VENTA_RAPIDA_' . $local->id . '__';
+                $articuloRapido = Articulo::where('id_local', $local->id)
+                    ->where('codigo', $codigoRapido)
+                    ->first();
+
+                if (!$articuloRapido) {
+                    $idCat = \App\Models\Categoria::where('id_local', $local->id)->value('id_categoria');
+                    if (!$idCat) {
+                        $catSistema = \App\Models\Categoria::firstOrCreate(
+                            ['nombre' => 'General', 'id_local' => $local->id],
+                            ['estado' => 'inactivo']
+                        );
+                        $idCat = $catSistema->id_categoria;
+                    }
+
+                    $rapidoData = [
+                        'id_local'        => $local->id,
+                        'codigo'          => $codigoRapido,
+                        'nombre'          => 'Venta rápida',
+                        'descripcion'     => 'Artículo interno para ventas de monto libre',
+                        'idcategoria'     => $idCat,
+                        'precio_unitario' => 0,
+                        'stock'           => 0,
+                        'estado'          => 'inactivo',
+                        'mostrar_feed'    => false,
+                        'destacado'       => false,
+                        'tiene_variantes' => false,
+                        'tipo_venta'      => 'unidad',
+                        'unidad_medida'   => 'u',
+                    ];
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('articulos', 'controla_stock')) {
+                        $rapidoData['controla_stock'] = false;
+                    }
+                    $articuloRapido = Articulo::create($rapidoData);
+                }
+            }
+
             $ventaData = [
                 'idcliente'     => $clienteId,
                 'tipo_venta'    => 'mostrador',
@@ -182,14 +231,15 @@ class VentaController extends Controller
             $venta = Venta::create($ventaData);
 
             foreach ($request->items as $item) {
-                $articuloId = $item['productId'];
-                $cantidad   = $item['quantity'];
-                $varianteId = $item['varianteId'] ?? null;
+                $esItemRapido = ($item['productId'] ?? null) === 'venta_rapida' || !empty($item['esVentaRapida']);
+                $articuloId   = $esItemRapido ? $articuloRapido->idarticulo : $item['productId'];
+                $cantidad     = $item['quantity'];
+                $varianteId   = $esItemRapido ? null : ($item['varianteId'] ?? null);
 
                 // Usar los objetos ya cargados en memoria, sin query extra
-                $articulo = $articulos->get($articuloId);
+                $articulo = $esItemRapido ? $articuloRapido : $articulos->get($articuloId);
                 $variante = $varianteId ? $variantes->get($varianteId) : null;
-                $controlaStock = $articulo ? ($articulo->controla_stock !== false) : true;
+                $controlaStock = $esItemRapido ? false : ($articulo ? ($articulo->controla_stock !== false) : true);
 
                 if ($controlaStock) {
                     if ($variante) {
@@ -209,12 +259,14 @@ class VentaController extends Controller
                     }
                 }
 
+                $conceptoRapido = $esItemRapido ? trim((string) ($item['concepto'] ?? $request->input('concepto', ''))) : null;
+
                 DetalleVenta::create([
                     'idventa'              => $venta->id,
                     'idarticulo'           => $articuloId,
                     'id_variante'          => $varianteId,
-                    'sku_vendido'          => $variante?->sku ?? $articulo?->codigo,
-                    'descripcion_variante' => $variante?->descripcion_variante,
+                    'sku_vendido'          => $esItemRapido ? null : ($variante?->sku ?? $articulo?->codigo),
+                    'descripcion_variante' => $esItemRapido ? ($conceptoRapido !== '' ? $conceptoRapido : null) : $variante?->descripcion_variante,
                     'cantidad'             => is_int($cantidad) ? $cantidad : 0,
                     'cantidad_decimal'     => !is_int($cantidad) ? $cantidad : null,
                     'precio_venta'         => $item['price'],
