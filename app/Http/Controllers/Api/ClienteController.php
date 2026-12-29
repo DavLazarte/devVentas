@@ -211,44 +211,118 @@ class ClienteController extends Controller
         $cliente = Persona::where('id_local', $local?->id)->findOrFail($id);
 
         $request->validate([
-            'monto'       => 'required|numeric|min:0.01',
-            'descripcion' => 'nullable|string|max:255',
+            'monto'               => 'required|numeric|min:0.01',
+            'descripcion'         => 'nullable|string|max:255',
+            'paymentMethod'       => 'nullable|string|in:efectivo,transferencia,mixto',
+            'tipo_pago'           => 'nullable|string|in:efectivo,transferencia,mixto',
+            'monto_efectivo'      => 'nullable|numeric|min:0',
+            'monto_transferencia' => 'nullable|numeric|min:0',
+            'target_ids'          => 'nullable|array',
+            'target_ids.*'        => 'string',
         ]);
 
-        // Ventas y Servicios a cuenta con saldo pendiente
-        $ventasPendientes = Venta::where('idcliente', $cliente->idpersona)
-            ->where('saldo', '>', 0)
-            ->get();
+        $tipoPago = $request->input('paymentMethod') ?? $request->input('tipo_pago') ?? 'efectivo';
+        $esMixto  = $tipoPago === 'mixto';
+        $montoEf  = $esMixto ? round((float) $request->input('monto_efectivo', 0), 2) : 0;
+        $montoTr  = $esMixto ? round((float) $request->input('monto_transferencia', 0), 2) : 0;
 
-        $serviciosPendientes = Ingreso::where('idpersona', $cliente->idpersona)
+        if ($esMixto && ($montoEf + $montoTr) <= 0) {
+            return response()->json(['message' => 'Ingresá al menos un monto en efectivo o transferencia.'], 422);
+        }
+
+        $montoTotal = $esMixto ? round($montoEf + $montoTr, 2) : round((float) $request->monto, 2);
+
+        $crearIngresosPago = function (string $tipoIngreso, string $descripcionBase) use ($esMixto, $montoEf, $montoTr, $montoTotal, $tipoPago, $cliente, $local) {
+            if ($esMixto) {
+                if ($montoEf > 0) {
+                    Ingreso::create([
+                        'idpersona'    => $cliente->idpersona,
+                        'monto'        => $montoEf,
+                        'tipo_pago'    => 'efectivo',
+                        'tipo_ingreso' => $tipoIngreso,
+                        'descripcion'  => $descripcionBase . ($montoTr > 0 ? ' (Efectivo)' : ''),
+                        'saldo'        => 0,
+                        'estado'       => 'activo',
+                        'id_local'     => $local->id,
+                    ]);
+                }
+                if ($montoTr > 0) {
+                    Ingreso::create([
+                        'idpersona'    => $cliente->idpersona,
+                        'monto'        => $montoTr,
+                        'tipo_pago'    => 'transferencia',
+                        'tipo_ingreso' => $tipoIngreso,
+                        'descripcion'  => $descripcionBase . ($montoEf > 0 ? ' (Transf.)' : ''),
+                        'saldo'        => 0,
+                        'estado'       => 'activo',
+                        'id_local'     => $local->id,
+                    ]);
+                }
+            } else {
+                Ingreso::create([
+                    'idpersona'    => $cliente->idpersona,
+                    'monto'        => $montoTotal,
+                    'tipo_pago'    => $tipoPago,
+                    'tipo_ingreso' => $tipoIngreso,
+                    'descripcion'  => $descripcionBase,
+                    'saldo'        => 0,
+                    'estado'       => 'activo',
+                    'id_local'     => $local->id,
+                ]);
+            }
+        };
+
+        // Ventas y Servicios a cuenta con saldo pendiente
+        $targetIds = collect($request->input('target_ids', []))
+            ->map(fn($id) => (string) $id)
+            ->filter()
+            ->values();
+
+        $ventasQuery = Venta::where('idcliente', $cliente->idpersona)
+            ->where('saldo', '>', 0);
+
+        $serviciosQuery = Ingreso::where('idpersona', $cliente->idpersona)
             ->where('tipo_pago', 'cuenta_corriente')
-            ->where('saldo', '>', 0)
-            ->get();
+            ->where('saldo', '>', 0);
+
+        if ($targetIds->isNotEmpty()) {
+            $ventaTargetIds = $targetIds
+                ->filter(fn($id) => !str_starts_with($id, 'SRV-'))
+                ->map(fn($id) => (int) $id)
+                ->filter(fn($id) => $id > 0)
+                ->values();
+
+            $servicioTargetIds = $targetIds
+                ->filter(fn($id) => str_starts_with($id, 'SRV-'))
+                ->map(fn($id) => (int) substr($id, 4))
+                ->filter(fn($id) => $id > 0)
+                ->values();
+
+            $ventasPendientes = $ventaTargetIds->isNotEmpty()
+                ? $ventasQuery->whereIn('id', $ventaTargetIds)->get()
+                : collect();
+
+            $serviciosPendientes = $servicioTargetIds->isNotEmpty()
+                ? $serviciosQuery->whereIn('id_ingreso', $servicioTargetIds)->get()
+                : collect();
+        } else {
+            $ventasPendientes = $ventasQuery->get();
+            $serviciosPendientes = $serviciosQuery->get();
+        }
 
         if ($ventasPendientes->isEmpty() && $serviciosPendientes->isEmpty()) {
             DB::beginTransaction();
             try {
-                $monto = (float) $request->monto;
-                $cliente->saldo_favor = round(($cliente->saldo_favor ?? 0) + $monto, 2);
+                $cliente->saldo_favor = round(($cliente->saldo_favor ?? 0) + $montoTotal, 2);
                 $cliente->save();
 
-                $tipoPago = $request->input('paymentMethod') ?? $request->input('tipo_pago') ?? 'efectivo';
                 $descSaldo = 'Carga de saldo a favor';
                 if (!empty($request->descripcion)) {
                     $descSaldo .= ' - ' . $request->descripcion;
                 }
                 $descSaldo .= " ({$cliente->nombre})";
 
-                Ingreso::create([
-                    'idpersona'    => $cliente->idpersona,
-                    'monto'        => $monto,
-                    'tipo_pago'    => $tipoPago,
-                    'tipo_ingreso' => 'saldo_favor',
-                    'descripcion'  => $descSaldo,
-                    'saldo'        => 0,
-                    'estado'       => 'activo',
-                    'id_local'     => $local->id,
-                ]);
+                $crearIngresosPago('saldo_favor', $descSaldo);
 
                 DB::commit();
 
@@ -265,10 +339,10 @@ class ClienteController extends Controller
 
         DB::beginTransaction();
         try {
-            $montoRestante  = (float) $request->monto;
+            $montoRestante  = $montoTotal;
             $itemsAfectados = [];
 
-            // Unir deudas ordenadas por fecha mÃ¡s antigua primero
+            // Unir deudas ordenadas por fecha más antigua primero
             $deudas = collect();
             foreach ($ventasPendientes as $v) {
                 $deudas->push((object)[
@@ -294,8 +368,9 @@ class ClienteController extends Controller
                 $aAplicar = min($montoRestante, $item->saldo);
                 if ($item->tipo === 'venta') {
                     $venta = $item->model;
+                    // Solo descontamos el saldo pendiente; NO sumamos a $venta->pago
+                    // porque el cobro posterior ya entra como Ingreso (cobro_deuda) y evita duplicar en Caja.
                     $venta->saldo = round($venta->saldo - $aAplicar, 2);
-                    $venta->pago  = round($venta->pago + $aAplicar, 2);
                     $venta->save();
                     $itemsAfectados[] = [
                         'tipo'          => 'venta',
@@ -314,17 +389,16 @@ class ClienteController extends Controller
                         'saldoRestante' => $servicio->saldo,
                     ];
                 }
-                $montoRestante -= $aAplicar;
+                $montoRestante = round($montoRestante - $aAplicar, 2);
             }
 
-            // Si sobrÃ³ dinero del pago, se guarda automÃ¡ticamente como saldo a favor del cliente
+            // Si sobró dinero del pago, se guarda automáticamente como saldo a favor del cliente
             if ($montoRestante > 0) {
                 $cliente->saldo_favor = round(($cliente->saldo_favor ?? 0) + $montoRestante, 2);
                 $cliente->save();
             }
 
-            // Registrar el ingreso (pago recibido en efectivo/transferencia)
-            $tipoPago = $request->input('paymentMethod') ?? $request->input('tipo_pago') ?? 'efectivo';
+            // Registrar el ingreso (pago recibido en efectivo/transferencia/mixto)
             $descCustom = trim($request->descripcion ?? '');
             $descPago = 'Pago de deuda';
             if (!empty($descCustom)) {
@@ -340,16 +414,7 @@ class ClienteController extends Controller
                 $descPago .= " (excedente de \${$montoRestante} como saldo a favor)";
             }
 
-            Ingreso::create([
-                'idpersona'    => $cliente->idpersona,
-                'monto'        => $request->monto,
-                'tipo_pago'    => $tipoPago,
-                'tipo_ingreso' => 'cobro_deuda',
-                'descripcion'  => $descPago,
-                'saldo'        => 0,
-                'estado'       => 'activo',
-                'id_local'     => $local->id,
-            ]);
+            $crearIngresosPago('cobro_deuda', $descPago);
 
             DB::commit();
 
